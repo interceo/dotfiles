@@ -1,0 +1,134 @@
+# cwm configuration
+# Hot-reload: all settings apply immediately without restart.
+
+# set $mod Super
+set $mod Alt
+
+# ── Gaps ────────────────────────────────────────────────────────────────────
+gaps inner 6
+gaps outer 4
+
+# ── Borders (colors as in Hyprland's defaults) ──────────────────────────────
+border width 2
+border active   #33ccffee
+border inactive #595959aa
+
+# Per-window opacity (multiplies with fades); uncomment to dim unfocused:
+# opacity active 1.0
+# opacity inactive 0.94
+
+# ── Animations ──────────────────────────────────────────────────────────────
+animations on
+
+# Bézier curves ported from Hyprland defaults (format: x1 y1 x2 y2)
+bezier easeOutQuint    0.23 1.00 0.32 1.00
+bezier easeInOutCubic  0.65 0.05 0.36 1.00
+bezier linear          0.00 0.00 1.00 1.00
+bezier almostLinear    0.50 0.50 0.75 1.00
+bezier quick           0.15 0.00 0.10 1.00
+
+# Slots matched to Hyprland equivalents (speed in deciseconds → ms):
+#   windows_move  ← windows     4.79 ds, easeOutQuint
+#   windows_open  ← fadeIn      1.73 ds, almostLinear
+#   windows_close ← fadeOut     1.46 ds, almostLinear
+#   border        ← border      5.39 ds, easeOutQuint  (focus color glide)
+#   workspaces    ← workspaces  1.94 ds, almostLinear  (fade on ws switch)
+animation windows_move  on 479 easeOutQuint
+animation windows_open  on 173 almostLinear
+animation windows_close on 146 almostLinear
+animation border        on 539 easeOutQuint
+animation workspaces    on 194 almostLinear
+
+# ── Focus ───────────────────────────────────────────────────────────────────
+focus_follows_mouse on     # off = click-to-focus
+
+# ── Keyboard ────────────────────────────────────────────────────────────────
+keyboard repeat_rate  25   # keys per second (after delay)
+keyboard repeat_delay 600  # ms before repeat starts
+
+# ── Cursor ──────────────────────────────────────────────────────────────────
+cursor size 24
+# cursor theme Adwaita
+
+# ── Autostart ───────────────────────────────────────────────────────────────
+# exec_always runs on startup and every config reload.
+# exec_always waybar
+# exec_always dunst
+# exec_always swaybg -i ~/wallpaper.png -m fill
+
+# ── Applications ────────────────────────────────────────────────────────────
+bindsym $mod+Return      exec kitty
+bindsym $mod+d           exec fuzzel
+bindsym $mod+Shift+d     exec rofi -show drun
+
+# ── Window management ───────────────────────────────────────────────────────
+bindsym $mod+q           close
+bindsym $mod+Shift+q     quit
+
+# Focus: vim keys + arrows; Tab cycles
+bindsym $mod+h           focus left
+bindsym $mod+j           focus down
+bindsym $mod+k           focus up
+bindsym $mod+l           focus right
+bindsym $mod+Left        focus left
+bindsym $mod+Down        focus down
+bindsym $mod+Up          focus up
+bindsym $mod+Right       focus right
+bindsym $mod+TAB         focus next
+bindsym $mod+Shift+TAB   focus prev
+
+# Move (swap window positions in the tiling tree)
+bindsym $mod+Shift+h     move left
+bindsym $mod+Shift+j     move down
+bindsym $mod+Shift+k     move up
+bindsym $mod+Shift+l     move right
+bindsym $mod+Shift+Left  move left
+bindsym $mod+Shift+Down  move down
+bindsym $mod+Shift+Up    move up
+bindsym $mod+Shift+Right move right
+
+# Resize (keyboard; Alt+drag with the mouse also works)
+bindsym $mod+Ctrl+h      resize left
+bindsym $mod+Ctrl+j      resize down
+bindsym $mod+Ctrl+k      resize up
+bindsym $mod+Ctrl+l      resize right
+bindsym $mod+Ctrl+Left   resize left
+bindsym $mod+Ctrl+Down   resize down
+bindsym $mod+Ctrl+Up     resize up
+bindsym $mod+Ctrl+Right  resize right
+
+# Split: dwindle (Hyprland-style) by default. A manual split is a one-shot
+# preselect — it shapes only the NEXT window, then dwindle resumes.
+bindsym $mod+b           split horizontal
+bindsym $mod+v           split vertical
+bindsym $mod+a           split auto
+bindsym $mod+backslash   split toggle
+
+# Floating / fullscreen / scratchpad
+bindsym $mod+Shift+space floating toggle
+bindsym $mod+f           fullscreen
+bindsym $mod+minus       scratchpad show
+bindsym $mod+Shift+minus scratchpad move
+
+# ── Workspaces ──────────────────────────────────────────────────────────────
+bindsym $mod+1  workspace 1
+bindsym $mod+2  workspace 2
+bindsym $mod+3  workspace 3
+bindsym $mod+4  workspace 4
+bindsym $mod+5  workspace 5
+bindsym $mod+6  workspace 6
+bindsym $mod+7  workspace 7
+bindsym $mod+8  workspace 8
+bindsym $mod+9  workspace 9
+bindsym $mod+0  workspace 10
+
+bindsym $mod+Shift+1  move container to workspace 1
+bindsym $mod+Shift+2  move container to workspace 2
+bindsym $mod+Shift+3  move container to workspace 3
+bindsym $mod+Shift+4  move container to workspace 4
+bindsym $mod+Shift+5  move container to workspace 5
+bindsym $mod+Shift+6  move container to workspace 6
+bindsym $mod+Shift+7  move container to workspace 7
+bindsym $mod+Shift+8  move container to workspace 8
+bindsym $mod+Shift+9  move container to workspace 9
+bindsym $mod+Shift+0  move container to workspace 10

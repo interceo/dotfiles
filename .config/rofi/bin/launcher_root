@@ -11,5 +11,5 @@ rofi \
     -i\
     -no-fixed-num-lines\
     -p "User Password: "\
-	-run-command 'gksu {cmd}' \
+	-run-command 'pkexec {cmd}' \
 	-theme "$HOME"/.config/rofi/config/launcher.rasi

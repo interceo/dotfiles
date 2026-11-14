@@ -7,24 +7,20 @@
   "margin-left": 5,
   "modules-left": [
     "custom/rofi",
-    "sway/workspaces",
-    "sway/window",
-    "hyprland/workspaces",
+    "ext/workspaces",
     "hyprland/window",
     "tray",
-    "sway/mode",
     "hyprland/submap"
   ],
   "modules-center": [
     "clock"
   ],
   "modules-right": [
-    "sway/language",
+    "hyprland/language",
     "pulseaudio",
     "cpu",
-    "custom/cpu_temp",
-    "backlight",
-    "custom/memory"
+    "temperature",
+    "memory"
   ],
   "custom/rofi": {
     "format": "<span ></span>",
@@ -33,61 +29,21 @@
     "escape": true,
     "tooltip": false
   },
-  "sway/language": {
-    "format": "{short}", // Displays a short name for the layout (e.g., "us", "br")
-    "tooltip-format": "{long}", // Displays the full layout name in the tooltip (e.g., "English (US)")
-    "hide-single-layout": false // Set to true to hide the module if only one layout is configured
-  },
-  // Modules configuration
-  "sway/workspaces": {
-    "disable-scroll": true,
-    "active-only": false,
+  // ext-workspace-v1 protocol module: clicks activate via Wayland, not via
+  // Hyprland's IPC dispatcher, which rejects waybar's legacy "dispatch
+  // workspace N" while the compositor runs a Lua config.
+  "ext/workspaces": {
+    "format": "{name}",
+    "on-click": "activate",
+    "sort-by-id": true,
     "all-outputs": false,
-    "warp-on-scroll": false,
-    "format": "{icon}",
-    "format-icons": {
-      "1": "<span >1</span>",
-      "2": "<span >2</span>",
-      "3": "<span >3</span>",
-      "4": "<span >4</span>",
-      "5": "<span >5</span>",
-      "6": "<span >6</span>",
-      "7": "<span >7</span>",
-      "8": "<span >8</span>",
-      "9": "<span >9</span>",
-      "0": "<span >0</span>"
-    }
-  },
-  "sway/window": {
-    "format": "<span color='#d3869b' > 󰣆   </span>{app_id} ",
-    "separate-outputs": true,
-    "icon": false,
-    "tooltip": false
-  },
-  "sway/mode": {
-    "format": "   {}",
-    "max-length": 50
-  },
-  "hyprland/workspaces": {
-    "disable-scroll": true,
     "active-only": false,
-    "all-outputs": true,
-    "warp-on-scroll": false,
-    "format": "{icon}",
-    "format-icons": {
-      "1": "<span >󰧨</span>",
-      "2": "<span >󰈹</span>",
-      "3": "<span ></span>",
-      "4": "<span ></span>",
-      "5": "<span ></span>",
-      "6": "<span >󰭛</span>",
-      "7": "<span >󱓷</span>",
-      "8": "<span >󰚀</span>"
-    }
+    "ignore-hidden": true
   },
   "hyprland/window": {
     "format": "<span color='#d3869b'> 󰣆 </span>{class} ",
     "separate-outputs": true,
+    "max-length": 60,
     "icon": false,
     "tooltip": false
   },
@@ -103,32 +59,30 @@
     "format": "<span color='#ea6962'>  </span>{free} ",
     "interval": 1
   },
+  // polybar [module/temp]: hwmon k10temp temp1_input (Tctl), warn at 70C
+  "temperature": {
+    "hwmon-path-abs": "/sys/devices/pci0000:00/0000:00:18.3/hwmon",
+    "input-filename": "temp1_input",
+    "critical-threshold": 70,
+    "interval": 1,
+    "format": "<span color='#d8a657'>    </span>{temperatureC}°C ",
+    "format-critical": "<span color='#cc241d'>    </span>{temperatureC}°C ",
+    "tooltip": false
+  },
+  // polybar [module/memory]: %gb_used%
+  "memory": {
+    "interval": 1,
+    "format": "<span color='#458588'>   </span>{used:0.1f}G ",
+    "tooltip": false
+  },
   "cpu": {
     "format": "<span color='#e78a4e'>    </span>{usage}% ",
     "tooltip": false,
     "interval": 1
   },
-  "custom/cpu_temp": {
-    "exec": "~/.config/waybar/scripts/waybar_temp.sh",
-    "return-type": "json",
-    "interval": 2,
-    "format": "{} ",
-    "tooltip": false
-  },
-  "backlight": {
-    "format": "<span color='#f6c657'> 󰞏 </span>{percent}% ",
-    "tooltip": false,
-    "on-click-right": "~/.config/custom_scripts/wlsunset.sh"
-  },
-  "custom/memory": {
-    "exec": "~/.config/waybar/scripts/memory_usage.sh",
-    "interval": 2,
-    "return-type": "json",
-    "format": "<span color='#458588'>   </span>{} "
-  },
   "pulseaudio": {
     "format": "<span color='#83a598'>    </span>{volume}% ",
-    "format-muted": "<span color='#ea6962'>    </span>{volume}% ",
+    "format-muted": "<span color='#ea6962'>    </span>muted ",
     "format-bluetooth": "<span color='#83a598'> 󰂰   </span>{volume}% ",
     "format-bluetooth-muted": "<span color='#ea6962'> 󰂲   </span>{volume}% ",
     "format-source": "{volume}% ",
@@ -189,7 +143,7 @@
   },
   "clock": {
     // "timezone": "America/New_York",
-    "format": "<span color='#8ec07c' >   </span>{:%a %d | %H:%M:%S} ",
+    "format": "<span color='#8ec07c' >   </span>{:%A %d %b %Y | %H:%M:%S} ",
     "tooltip": false,
     "interval": 1
   }

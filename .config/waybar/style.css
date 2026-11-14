@@ -14,7 +14,7 @@
 window#waybar {
 	color: #ebdbb2;
 	background: none;
-	font-family: IosevkaTerm Nerd Font Propo;
+	font-family: "IosevkaTerm Nerd Font Propo", "FiraCode Nerd Font", "Symbols Nerd Font", sans-serif;
 	font-size: 16px;
 	font-weight: 600;
 }
@@ -32,10 +32,9 @@ window#waybar {
 #disk,
 #language,
 #cpu,
-#custom-cpu_temp,
-#custom-cpu_temp.critical,
-#backlight,
-#custom-memory,
+#temperature,
+#temperature.critical,
+#memory,
 #pulseaudio,
 #pulseaudio.muted,
 #battery,
@@ -43,7 +42,7 @@ window#waybar {
 #battery.warning,
 #network,
 #clock {
-	padding: 2 2 2 2;
+	padding: 2px;
 	background: rgba(34, 34, 34, 0.99);
 	border-radius: 1px;
 }
@@ -52,7 +51,7 @@ window#waybar {
 	background: rgb(34, 34, 34);
 	color: rgb(131, 165, 152);
 	border: 3px solid rgb(131, 165, 152);
-	padding: 0 10;
+	padding: 0 10px;
 }
 
 #workspaces button {
@@ -60,13 +59,13 @@ window#waybar {
 	border: 3px solid rgb(255, 244, 210);
 	margin: 0px 3px;
 	min-width: 22px;
-	padding: 0 8;
+	padding: 0 8px;
 }
 
 #workspaces button:hover {
 	color: rgb(211, 134, 155);
 	border: 3px solid rgb(211, 134, 155);
-	padding: 0 8;
+	padding: 0 8px;
 }
 
 #workspaces button.visible,
@@ -75,13 +74,13 @@ window#waybar {
 #workspaces button.active:hover {
 	color: rgb(142, 192, 124);
 	border: 3px solid rgb(142, 192, 124);
-	padding: 0 8;
+	padding: 0 8px;
 }
 
 #workspaces button.urgent {
 	color: rgb(234, 105, 98);
 	border: 3px solid rgb(234, 105, 98);
-	padding: 0 8;
+	padding: 0 8px;
 }
 
 #window {
@@ -92,7 +91,7 @@ window#waybar {
 	background: rgb(34, 34, 34);
 	border: 3px solid rgb(231, 138, 78);
 	border-radius: 2px;
-	padding: 0 10;
+	padding: 0 10px;
 }
 
 #disk {
@@ -107,24 +106,16 @@ window#waybar {
 	border: 3px solid rgb(231, 138, 78);
 }
 
-#custom-cpu_temp {
+#temperature {
 	border: 3px solid rgb(216, 166, 87);
 }
 
-#custom-cpu_temp.critical {
+#temperature.critical {
 	color: rgb(204, 36, 29);
 	border: 3px solid rgb(204, 36, 29);
 }
 
-#custom-cpu_temp.unknown {
-	border: 3px solid rgb(85, 85, 85);
-}
-
-#backlight {
-	border: 3px solid rgb(246, 198, 87);
-}
-
-#custom-memory {
+#memory {
 	border: 3px solid rgb(69, 133, 136);
 }
 
@@ -163,5 +154,5 @@ window#waybar {
 	color: rgb(131, 165, 152);
 	border: 3px solid rgb(131, 165, 152);
 	border-radius: 2px;
-	padding: 0 10;
+	padding: 0 10px;
 }

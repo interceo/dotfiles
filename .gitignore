@@ -52,3 +52,21 @@
 # My global Git excludes file (acts as a global .gitignore)
 !.gitexcludes
 
+
+!README.md
+!nix/
+!nix/**
+!.config/btop/
+!.config/btop/**
+!.config/cwm/
+!.config/cwm/**
+!.config/mimeapps.list
+!.config/hypr/scripts/
+!.config/hypr/scripts/**
+
+# Local backups and generated Python files are not configuration.
+*.bak
+*.pre-*
+*.save
+__pycache__/
+*.pyc

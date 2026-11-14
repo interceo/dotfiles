@@ -1,0 +1,1200 @@
+scratch: an i3-like scratchpad for Hyprland 0.57.0
+
+Base: Hyprland 0.57.0, after hyprland-noscreenshare.patch.
+Ported to named workspace identities, window backends and Lua dispatcher objects.
+The removed legacy config/dispatchers are intentionally not restored.
+
+Lua commands: hl.dsp.scratch.stash({}), .show({bag = "term"}), .hide({}).
+The optional window field takes a selector; an omitted bag uses "default".
+Window rule: hl.window_rule({match = {class = "^(kitty)$"}, scratch = "term"}).
+Settings under hl.config({scratch = {...}}): auto_hide, center_on_show,
+default_width (0.5) and default_height (0.5). Existing Lua bindings still work.
+
+Includes regressions for stash/show/hide, window rules, auto-hide, explicit moves,
+cross-monitor dragging, and factory compatibility with 0.57 dispatcher objects.
+
+diff --git a/hyprtester/plugin/src/main.cpp b/hyprtester/plugin/src/main.cpp
+--- a/hyprtester/plugin/src/main.cpp
++++ b/hyprtester/plugin/src/main.cpp
+@@ -1585,6 +1585,49 @@
+     return luaResult(L, ::snapMove(""));
+ }
+ 
++static SDispatchResult dragWindowTo(std::string in) {
++    CVarList2 data(std::move(in));
++
++    if (data.size() < 3)
++        return {.success = false, .error = "invalid input"};
++
++    const std::string cls = std::string{data[0]};
++
++    double            x;
++    double            y;
++    try {
++        x = std::stod(std::string{data[1]});
++        y = std::stod(std::string{data[2]});
++    } catch (...) { return {.success = false, .error = "invalid input"}; }
++
++    for (const auto& window : Desktop::windowState()->windows()) {
++        if (window->metadata().appID() != cls)
++            continue;
++
++        const auto target = window->layoutTarget();
++        if (!target)
++            return {.success = false, .error = "Window has no layout target"};
++
++        // Unlike dragWindow(), actually move the pointer while the drag is held: which
++        // monitor a dragged window ends up on is decided in mouseMove, not at drag end.
++        Pointer::pointerController()->warpTo(target->position().middle(), true);
++        g_layoutManager->beginDragTarget(target, MBIND_MOVE);
++        g_layoutManager->dragController()->mouseMove({x, y});
++        g_layoutManager->endDragTarget();
++
++        return {};
++    }
++
++    return {.success = false, .error = std::format("No window with class '{}'", cls)};
++}
++
++static int luaDragWindowTo(lua_State* L) {
++    const auto cls = std::string{luaL_checkstring(L, 1)};
++    const auto x   = (double)luaL_checknumber(L, 2);
++    const auto y   = (double)luaL_checknumber(L, 3);
++    return luaResult(L, ::dragWindowTo(std::format("{},{},{}", cls, x, y)));
++}
++
+ static int luaDragWindow(lua_State* L) {
+     const auto cls = std::string{luaL_checkstring(L, 1)};
+     const auto x   = (double)luaL_checknumber(L, 2);
+@@ -1856,6 +1899,7 @@
+     addLuaFn("check_cursor_render", ::luaCheckCursorRender);
+     addLuaFn("snapmove", ::luaSnapMove);
+     addLuaFn("drag_window", ::luaDragWindow);
++    addLuaFn("drag_window_to", ::luaDragWindowTo);
+     addLuaFn("expect_window_at_workspace", ::luaExpectWindowAtWorkspace);
+     addLuaFn("expect_workspace_rename_event", ::luaExpectWorkspaceRenameEvent);
+     addLuaFn("arm_monitor_render_recording", ::luaArmMonitorRenderRecording);
+diff --git a/hyprtester/src/tests/main/scratch.cpp b/hyprtester/src/tests/main/scratch.cpp
+new file mode 100644
+--- /dev/null
++++ b/hyprtester/src/tests/main/scratch.cpp
+@@ -0,0 +1,207 @@
++#include "../../shared.hpp"
++#include "../../hyprctlCompat.hpp"
++#include "../shared.hpp"
++#include "tests.hpp"
++
++#include <thread>
++#include <hyprutils/utils/ScopeGuard.hpp>
++
++using Hyprutils::Utils::CScopeGuard;
++
++TEST_CASE(scratch) {
++    NLog::log("{}Dispatching workspace `scratch`", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.focus({ workspace = 'name:scratch' })"));
++
++    SPAWN_KITTY("kittyScratch");
++    Tests::waitUntilWindowsN(1);
++
++    NLog::log("{}Stashing the window into the default bag", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.scratch.stash({})"));
++    Tests::sync();
++
++    {
++        const auto CLIENTS = getFromSocket("/clients");
++        EXPECT_CONTAINS(CLIENTS, "special:scratch:default");
++        EXPECT_CONTAINS(CLIENTS, "scratch: default");
++        // stashing floats the window and takes the focus off it.
++        EXPECT_CONTAINS(CLIENTS, "floating: 1");
++        EXPECT_NOT_CONTAINS(getFromSocket("/activewindow"), "kittyScratch");
++    }
++
++    NLog::log("{}Taking it out again", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.scratch.show({})"));
++    Tests::sync();
++
++    {
++        EXPECT_CONTAINS(getFromSocket("/activewindow"), "kittyScratch");
++        EXPECT_NOT_CONTAINS(getFromSocket("/clients"), "special:scratch:default");
++    }
++
++    NLog::log("{}Showing it again while it's focused puts it away", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.scratch.show({})"));
++    Tests::sync();
++
++    EXPECT_CONTAINS(getFromSocket("/clients"), "special:scratch:default");
++
++    NLog::log("{}An empty bag is an error, not a crash", Colors::YELLOW);
++    NOK(getFromSocket("/dispatch hl.dsp.scratch.show({ bag = 'nothing-here' })"));
++
++    NLog::log("{}A named bag takes the window over from the default one", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.scratch.stash({ bag = 'term', window = 'class:kittyScratch' })"));
++    Tests::sync();
++
++    {
++        const auto CLIENTS = getFromSocket("/clients");
++        EXPECT_CONTAINS(CLIENTS, "special:scratch:term");
++        EXPECT_CONTAINS(CLIENTS, "scratch: term");
++    }
++
++    // the default bag is empty now, the named one isn't.
++    NOK(getFromSocket("/dispatch hl.dsp.scratch.show({})"));
++    OK(getFromSocket("/dispatch hl.dsp.scratch.show({ bag = 'term' })"));
++    Tests::sync();
++
++    EXPECT_CONTAINS(getFromSocket("/activewindow"), "kittyScratch");
++
++    NLog::log("{}Hiding by window selector", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.scratch.hide({ window = 'class:kittyScratch' })"));
++    Tests::sync();
++
++    EXPECT_CONTAINS(getFromSocket("/clients"), "special:scratch:term");
++
++    NLog::log("{}Moving it to a normal workspace drops it out of the scratch", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.scratch.show({ bag = 'term' })"));
++    Tests::sync();
++    OK(getFromSocket("/dispatch hl.dsp.window.move({ workspace = 'name:scratch-out', follow = false })"));
++    Tests::sync();
++
++    {
++        const auto CLIENTS = getFromSocket("/clients");
++        EXPECT_CONTAINS(CLIENTS, "(scratch-out)");
++        EXPECT_NOT_CONTAINS(CLIENTS, "scratch: term");
++    }
++
++    // and the bag is empty again.
++    NOK(getFromSocket("/dispatch hl.dsp.scratch.show({ bag = 'term' })"));
++
++    NLog::log("{}Kill windows", Colors::YELLOW);
++    Tests::killAllWindows();
++}
++
++TEST_CASE(scratchWindowRule) {
++    NLog::log("{}Dispatching workspace `scratch-rule`", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.focus({ workspace = 'name:scratch-rule' })"));
++
++    SPAWN_KITTY("kittyAnchor");
++    Tests::waitUntilWindowsN(1);
++
++    NLog::log("{}A window matching the scratch rule is born in its bag", Colors::YELLOW);
++    OK(getFromSocket("/eval hl.window_rule({ name = 'scratch-rule', match = { class = 'kittyBorn' } })"));
++    OK(getFromSocket("/eval hl.window_rule({ name = 'scratch-rule', scratch = 'born' })"));
++
++    SPAWN_KITTY("kittyBorn");
++    Tests::waitUntilWindowsN(2);
++    Tests::sync();
++
++    {
++        const auto CLIENTS = getFromSocket("/clients");
++        EXPECT_CONTAINS(CLIENTS, "special:scratch:born");
++        EXPECT_CONTAINS(CLIENTS, "scratch: born");
++        // it must not have stolen the focus on the way in.
++        EXPECT_CONTAINS(getFromSocket("/activewindow"), "kittyAnchor");
++    }
++
++    NLog::log("{}And the dispatchers know about it", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.scratch.show({ bag = 'born' })"));
++    Tests::sync();
++
++    EXPECT_CONTAINS(getFromSocket("/activewindow"), "kittyBorn");
++
++    NLog::log("{}auto_hide puts it away when the focus leaves", Colors::YELLOW);
++    OK(getFromSocket("/eval hl.config({ scratch = { auto_hide = true } })"));
++    OK(getFromSocket("/dispatch hl.dsp.focus({ window = 'class:kittyAnchor' })"));
++    Tests::sync();
++
++    EXPECT_CONTAINS(getFromSocket("/clients"), "special:scratch:born");
++
++    OK(getFromSocket("/eval hl.config({ scratch = { auto_hide = false } })"));
++    OK(getFromSocket("/eval hl.window_rule({ name = 'scratch-rule', enabled = false })"));
++
++    NLog::log("{}Kill windows", Colors::YELLOW);
++    Tests::killAllWindows();
++}
++
++static bool scratchWaitForMonitor(const char* name, bool listed) {
++    for (int i = 0; i < 50; ++i) {
++        if (getFromSocket("/monitors").contains(name) == listed)
++            return true;
++
++        std::this_thread::sleep_for(std::chrono::milliseconds(100));
++    }
++
++    return false;
++}
++
++// Dragging a window across a monitor border reassigns its workspace. That must not read
++// as the user taking it out of the scratch.
++TEST_CASE(scratchAcrossMonitors) {
++    static constexpr const char* LEFT_OUTPUT  = "SCR-L";
++    static constexpr const char* RIGHT_OUTPUT = "SCR-R";
++
++    CScopeGuard                  guard = {[&]() {
++        Tests::killAllWindows();
++        getFromSocket(std::string("/output remove ") + RIGHT_OUTPUT);
++        getFromSocket(std::string("/output remove ") + LEFT_OUTPUT);
++        OK(getFromSocket("/reload"));
++    }};
++
++    // the rules have to exist before the outputs, or a headless output comes up without
++    // a mode and swallows the whole coordinate space.
++    OK(getFromSocket(R"#(/eval hl.monitor({ output = "SCR-L", mode = "1920x1080@60", position = "30000x0", scale = "1" })
++hl.monitor({ output = "SCR-R", mode = "1920x1080@60", position = "31920x0", scale = "1" })
++    )#"));
++
++    OK(getFromSocket(std::string("/output create headless ") + LEFT_OUTPUT));
++    ASSERT(scratchWaitForMonitor(LEFT_OUTPUT, true), true);
++    OK(getFromSocket(std::string("/output create headless ") + RIGHT_OUTPUT));
++    ASSERT(scratchWaitForMonitor(RIGHT_OUTPUT, true), true);
++
++    OK(getFromSocket("/dispatch hl.dsp.focus({ monitor = 'SCR-L' })"));
++    OK(getFromSocket("/dispatch hl.dsp.focus({ workspace = 'name:scratch-mon' })"));
++
++    SPAWN_KITTY("kittyDrag");
++    Tests::waitUntilWindowsN(1);
++
++    OK(getFromSocket("/dispatch hl.dsp.scratch.stash({})"));
++    Tests::sync();
++    OK(getFromSocket("/dispatch hl.dsp.scratch.show({})"));
++    Tests::sync();
++
++    ASSERT_CONTAINS(getFromSocket("/clients"), "scratch: default");
++
++    NLog::log("{}Dragging it onto the right monitor keeps it in the scratch", Colors::YELLOW);
++    OK(getFromSocket("/eval hl.plugin.test.drag_window_to('kittyDrag', 32880, 540)"));
++    Tests::sync();
++
++    {
++        const auto CLIENTS = getFromSocket("/clients");
++        // it really did land on the other monitor...
++        EXPECT_NOT_CONTAINS(CLIENTS, "(scratch-mon)");
++        // ...and it is still ours.
++        EXPECT_CONTAINS(CLIENTS, "scratch: default");
++    }
++
++    NLog::log("{}And it still answers to the scratch dispatchers", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.scratch.hide({})"));
++    Tests::sync();
++
++    EXPECT_CONTAINS(getFromSocket("/clients"), "special:scratch:default");
++
++    NLog::log("{}A deliberate move to a workspace still drops it out", Colors::YELLOW);
++    OK(getFromSocket("/dispatch hl.dsp.scratch.show({})"));
++    Tests::sync();
++    OK(getFromSocket("/dispatch hl.dsp.window.move({ workspace = 'name:scratch-mon-out', follow = false })"));
++    Tests::sync();
++
++    EXPECT_NOT_CONTAINS(getFromSocket("/clients"), "scratch: default");
++}
+diff --git a/src/Compositor.cpp b/src/Compositor.cpp
+--- a/src/Compositor.cpp
++++ b/src/Compositor.cpp
+@@ -5,6 +5,7 @@
+ #include "config/supplementary/executor/Executor.hpp"
+ #include "debug/log/Logger.hpp"
+ #include "desktop/DesktopTypes.hpp"
++#include "desktop/scratch/ScratchManager.hpp"
+ #include "desktop/state/FocusState.hpp"
+ #include "desktop/history/WindowHistoryTracker.hpp"
+ #include "desktop/history/WorkspaceHistoryTracker.hpp"
+@@ -727,6 +728,7 @@
+             Desktop::fadingOutState();
+             Desktop::otherViewState();
+             Desktop::viewState();
++            Desktop::Scratch::manager();
+             State::fallbackState();
+ 
+         } break;
+diff --git a/src/config/lua/bindings/LuaBindingsDispatchers.cpp b/src/config/lua/bindings/LuaBindingsDispatchers.cpp
+--- a/src/config/lua/bindings/LuaBindingsDispatchers.cpp
++++ b/src/config/lua/bindings/LuaBindingsDispatchers.cpp
+@@ -1197,6 +1197,66 @@
+     const auto res = Internal::checkResult(L, CA::toggleSpecial(ws));
+     ws->ready();
+     return res;
++}
++
++static std::string scratchBagFromUpval(lua_State* L, int idx) {
++    return lua_isnil(L, lua_upvalueindex(idx)) ? "" : lua_tostring(L, lua_upvalueindex(idx));
++}
++
++static int dsp_scratchStash(lua_State* L) {
++    return Internal::checkResult(L, CA::scratchStash(scratchBagFromUpval(L, 1), Internal::windowFromUpval(L, 2)));
++}
++
++static int dsp_scratchShow(lua_State* L) {
++    if (lua_isnil(L, lua_upvalueindex(2)))
++        return Internal::checkResult(L, CA::scratchShow(scratchBagFromUpval(L, 1)));
++
++    const auto PWINDOW = Internal::windowFromUpval(L, 2);
++    if (!PWINDOW || !*PWINDOW)
++        return Internal::dispatcherError(L, "hl.scratch.show: no window", WARN, C_NOTFOUND);
++
++    return Internal::checkResult(L, CA::scratchShow(*PWINDOW));
++}
++
++static int dsp_scratchHide(lua_State* L) {
++    if (lua_isnil(L, lua_upvalueindex(2)))
++        return Internal::checkResult(L, CA::scratchHide(scratchBagFromUpval(L, 1)));
++
++    const auto PWINDOW = Internal::windowFromUpval(L, 2);
++    if (!PWINDOW || !*PWINDOW)
++        return Internal::dispatcherError(L, "hl.scratch.hide: no window", WARN, C_NOTFOUND);
++
++    return Internal::checkResult(L, CA::scratchHide(*PWINDOW));
++}
++
++static void pushScratchUpvals(lua_State* L) {
++    if (lua_istable(L, 1)) {
++        if (const auto BAG = Internal::tableOptStr(L, 1, "bag"); BAG)
++            lua_pushstring(L, BAG->c_str());
++        else
++            lua_pushnil(L);
++    } else
++        lua_pushnil(L);
++
++    Internal::pushWindowUpval(L, 1);
++}
++
++static int hlScratchStash(lua_State* L) {
++    pushScratchUpvals(L);
++    lua_pushcclosure(L, dsp_scratchStash, 2);
++    return 1;
++}
++
++static int hlScratchShow(lua_State* L) {
++    pushScratchUpvals(L);
++    lua_pushcclosure(L, dsp_scratchShow, 2);
++    return 1;
++}
++
++static int hlScratchHide(lua_State* L) {
++    pushScratchUpvals(L);
++    lua_pushcclosure(L, dsp_scratchHide, 2);
++    return 1;
+ }
+ 
+ static int dsp_renameWorkspace(lua_State* L) {
+@@ -1368,6 +1428,12 @@
+         Internal::setDispatcherFn(L, "toggle_special", hlWorkspaceToggleSpecial, 1);
+         lua_setfield(L, -2, "workspace");
+ 
++        lua_newtable(L);
++        Internal::setDispatcherFn(L, "stash", hlScratchStash, 1);
++        Internal::setDispatcherFn(L, "show", hlScratchShow, 1);
++        Internal::setDispatcherFn(L, "hide", hlScratchHide, 1);
++        lua_setfield(L, -2, "scratch");
++
+         Internal::setDispatcherFn(L, "exec_cmd", hlExecCmd, 2);
+         Internal::setDispatcherFn(L, "exec_raw", hlExecRaw, 1);
+         Internal::setDispatcherFn(L, "exit", hlExit, 0);
+diff --git a/src/config/lua/bindings/LuaBindingsInternal.hpp b/src/config/lua/bindings/LuaBindingsInternal.hpp
+--- a/src/config/lua/bindings/LuaBindingsInternal.hpp
++++ b/src/config/lua/bindings/LuaBindingsInternal.hpp
+@@ -64,6 +64,7 @@
+         {"suppress_event", []() -> ILuaConfigValue* { return new CLuaConfigString(STRVAL_EMPTY); }, WE::WINDOW_RULE_EFFECT_SUPPRESSEVENT},
+         {"content", []() -> ILuaConfigValue* { return new CLuaConfigString(STRVAL_EMPTY); }, WE::WINDOW_RULE_EFFECT_CONTENT},
+         {"no_close_for", []() -> ILuaConfigValue* { return new CLuaConfigInt(0); }, WE::WINDOW_RULE_EFFECT_NOCLOSEFOR},
++        {"scratch", []() -> ILuaConfigValue* { return new CLuaConfigString(STRVAL_EMPTY); }, WE::WINDOW_RULE_EFFECT_SCRATCH},
+         {"scrolling_width", []() -> ILuaConfigValue* { return new CLuaConfigFloat(0.F); }, WE::WINDOW_RULE_EFFECT_SCROLLING_WIDTH},
+         {"rounding", []() -> ILuaConfigValue* { return new CLuaConfigInt(0, 0, 100); }, WE::WINDOW_RULE_EFFECT_ROUNDING},
+         {"border_size", []() -> ILuaConfigValue* { return new CLuaConfigInt(0); }, WE::WINDOW_RULE_EFFECT_BORDER_SIZE},
+diff --git a/src/config/shared/actions/ConfigActions.cpp b/src/config/shared/actions/ConfigActions.cpp
+--- a/src/config/shared/actions/ConfigActions.cpp
++++ b/src/config/shared/actions/ConfigActions.cpp
+@@ -4,6 +4,7 @@
+ #include "../../../desktop/state/FocusState.hpp"
+ #include "../../../desktop/state/GlobalWindowController.hpp"
+ #include "../../../desktop/state/WindowState.hpp"
++#include "../../../desktop/scratch/ScratchManager.hpp"
+ #include "../../../desktop/view/window/Window.hpp"
+ #include "../../../desktop/view/window/WindowGroupMembership.hpp"
+ #include "../../../desktop/view/window/WindowPresentation.hpp"
+@@ -386,6 +387,8 @@
+ 
+     if (!ws)
+         return actionError("No workspace to move to", eActionErrorLevel::WARNING, eActionErrorCode::INVALID_ARGUMENT);
++
++    Desktop::Scratch::manager()->onExplicitMove(window, ws);
+ 
+     if (ws == window->m_workspace)
+         return {};
+@@ -1204,6 +1207,47 @@
+     return {};
+ }
+ 
++static ActionResult wrapScratch(const std::expected<void, std::string>& result) {
++    if (!result)
++        return actionError(result.error(), eActionErrorLevel::WARNING, eActionErrorCode::INVALID_STATE);
++
++    return {};
++}
++
++ActionResult Actions::scratchStash(const std::string& bag, std::optional<PHLWINDOW> w) {
++    auto window = xtract(w);
++    if (!window)
++        return actionError("No window to stash", eActionErrorLevel::WARNING, eActionErrorCode::NO_TARGET);
++
++    // a window that's already out goes back where it came from.
++    if (Desktop::Scratch::manager()->isScratch(window) && !Desktop::Scratch::manager()->isStashed(window))
++        return wrapScratch(Desktop::Scratch::manager()->hide(window));
++
++    return wrapScratch(Desktop::Scratch::manager()->stash(window, bag));
++}
++
++ActionResult Actions::scratchShow(const std::string& bag) {
++    return wrapScratch(Desktop::Scratch::manager()->showNext(bag));
++}
++
++ActionResult Actions::scratchShow(PHLWINDOW window) {
++    if (!window)
++        return actionError("No window found", eActionErrorLevel::WARNING, eActionErrorCode::NO_TARGET);
++
++    return wrapScratch(Desktop::Scratch::manager()->toggle(window));
++}
++
++ActionResult Actions::scratchHide(const std::string& bag) {
++    return wrapScratch(Desktop::Scratch::manager()->hideBag(bag));
++}
++
++ActionResult Actions::scratchHide(PHLWINDOW window) {
++    if (!window)
++        return actionError("No window found", eActionErrorLevel::WARNING, eActionErrorCode::NO_TARGET);
++
++    return wrapScratch(Desktop::Scratch::manager()->hide(window));
++}
++
+ ActionResult Actions::focusMonitor(PHLMONITOR mon) {
+     if (!mon)
+         return actionError("Bad monitor", eActionErrorLevel::WARNING, eActionErrorCode::NO_TARGET);
+diff --git a/src/config/shared/actions/ConfigActions.hpp b/src/config/shared/actions/ConfigActions.hpp
+--- a/src/config/shared/actions/ConfigActions.hpp
++++ b/src/config/shared/actions/ConfigActions.hpp
+@@ -81,6 +81,13 @@
+     ActionResult changeWorkspaceOnCurrentMonitor(const std::string& ws);
+     ActionResult toggleSpecial(PHLWORKSPACE special);
+ 
++    // i3-like scratchpad. An empty bag name means the default bag.
++    ActionResult scratchStash(const std::string& bag, std::optional<PHLWINDOW> window = std::nullopt /* Active */);
++    ActionResult scratchShow(const std::string& bag);
++    ActionResult scratchShow(PHLWINDOW window);
++    ActionResult scratchHide(const std::string& bag);
++    ActionResult scratchHide(PHLWINDOW window);
++
+     ActionResult focusMonitor(PHLMONITOR mon);
+     ActionResult swapActiveWorkspaces(PHLMONITOR mon1, PHLMONITOR mon2);
+ 
+diff --git a/src/config/values/ConfigValues.cpp b/src/config/values/ConfigValues.cpp
+--- a/src/config/values/ConfigValues.cpp
++++ b/src/config/values/ConfigValues.cpp
+@@ -723,6 +723,15 @@
+         MS<Bool>("cursor:warp_back_after_non_mouse_input", "warp the cursor back to where it was after using a non-mouse input to move it.", false),
+ 
+         /*
++         * scratch:
++         */
++
++        MS<Bool>("scratch:auto_hide", "send a scratch window back into its bag as soon as the focus leaves it.", false),
++        MS<Bool>("scratch:center_on_show", "always center a scratch window when taking it out, instead of restoring where it last sat.", false),
++        MS<Float>("scratch:default_width", "fraction of the monitor's width given to a tiled window the first time it's stashed.", 0.5, {.min = 0.1, .max = 1}),
++        MS<Float>("scratch:default_height", "fraction of the monitor's height given to a tiled window the first time it's stashed.", 0.5, {.min = 0.1, .max = 1}),
++
++        /*
+          * ecosystem:
+          */
+ 
+diff --git a/src/desktop/rule/windowRule/WindowRule.cpp b/src/desktop/rule/windowRule/WindowRule.cpp
+--- a/src/desktop/rule/windowRule/WindowRule.cpp
++++ b/src/desktop/rule/windowRule/WindowRule.cpp
+@@ -282,6 +282,7 @@
+ 
+         case WINDOW_RULE_EFFECT_MONITOR:
+         case WINDOW_RULE_EFFECT_WORKSPACE:
++        case WINDOW_RULE_EFFECT_SCRATCH:
+         case WINDOW_RULE_EFFECT_GROUP:
+         case WINDOW_RULE_EFFECT_ANIMATION:
+         case WINDOW_RULE_EFFECT_TAG: return std::string{raw};
+diff --git a/src/desktop/rule/windowRule/WindowRuleApplicator.cpp b/src/desktop/rule/windowRule/WindowRuleApplicator.cpp
+--- a/src/desktop/rule/windowRule/WindowRuleApplicator.cpp
++++ b/src/desktop/rule/windowRule/WindowRuleApplicator.cpp
+@@ -530,6 +530,10 @@
+                 static_.scrollingWidth = std::get<float>(value);
+                 break;
+             }
++            case WINDOW_RULE_EFFECT_SCRATCH: {
++                static_.scratch = std::get<std::string>(value);
++                break;
++            }
+         }
+     }
+ 
+diff --git a/src/desktop/rule/windowRule/WindowRuleApplicator.hpp b/src/desktop/rule/windowRule/WindowRuleApplicator.hpp
+--- a/src/desktop/rule/windowRule/WindowRuleApplicator.hpp
++++ b/src/desktop/rule/windowRule/WindowRuleApplicator.hpp
+@@ -57,7 +57,10 @@
+             std::optional<Math::SExpressionVec2> size, position;
+             std::optional<float>                 scrollingWidth;
+ 
+-            std::vector<std::string>             suppressEvent;
++            // the scratch bag this window belongs to. Empty string = the default bag.
++            std::optional<std::string> scratch;
++
++            std::vector<std::string>   suppressEvent;
+         } static_;
+ 
+         struct SCustomPropContainer {
+diff --git a/src/desktop/rule/windowRule/WindowRuleEffectContainer.cpp b/src/desktop/rule/windowRule/WindowRuleEffectContainer.cpp
+--- a/src/desktop/rule/windowRule/WindowRuleEffectContainer.cpp
++++ b/src/desktop/rule/windowRule/WindowRuleEffectContainer.cpp
+@@ -29,6 +29,7 @@
+     "content",                //
+     "no_close_for",           //
+     "scrolling_width",        //
++    "scratch",                //
+     "rounding",               //
+     "rounding_power",         //
+     "persistent_size",        //
+@@ -76,7 +77,7 @@
+ 
+ // This is here so that if we change the rules, we get reminded to update
+ // the strings.
+-static_assert(WINDOW_RULE_EFFECT_LAST_STATIC == 61);
++static_assert(WINDOW_RULE_EFFECT_LAST_STATIC == 62);
+ 
+ CWindowRuleEffectContainer::CWindowRuleEffectContainer() : IEffectContainer<eWindowRuleEffect>(std::vector<std::string>{EFFECT_STRINGS}) {
+     ;
+diff --git a/src/desktop/rule/windowRule/WindowRuleEffectContainer.hpp b/src/desktop/rule/windowRule/WindowRuleEffectContainer.hpp
+--- a/src/desktop/rule/windowRule/WindowRuleEffectContainer.hpp
++++ b/src/desktop/rule/windowRule/WindowRuleEffectContainer.hpp
+@@ -28,6 +28,7 @@
+         WINDOW_RULE_EFFECT_CONTENT,
+         WINDOW_RULE_EFFECT_NOCLOSEFOR,
+         WINDOW_RULE_EFFECT_SCROLLING_WIDTH,
++        WINDOW_RULE_EFFECT_SCRATCH,
+ 
+         // dynamic
+         WINDOW_RULE_EFFECT_ROUNDING,
+diff --git a/src/desktop/scratch/ScratchManager.cpp b/src/desktop/scratch/ScratchManager.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/desktop/scratch/ScratchManager.cpp
+@@ -0,0 +1,393 @@
++#include "ScratchManager.hpp"
++
++#include "../../workspace/HLWorkspace.hpp"
++#include "../state/FocusState.hpp"
++#include "../state/GlobalWindowController.hpp"
++#include "../state/WindowState.hpp"
++#include "../view/window/Window.hpp"
++#include "../../config/ConfigValue.hpp"
++#include "../../config/shared/actions/ConfigActions.hpp"
++#include "../../event/EventBus.hpp"
++#include "../../layout/LayoutManager.hpp"
++#include "../../layout/target/Target.hpp"
++#include "../../state/workspace/Query.hpp"
++#include "../../managers/eventLoop/EventLoopManager.hpp"
++#include "../../managers/fullscreen/FullscreenController.hpp"
++#include "../../output/Monitor.hpp"
++#include "../../state/WorkspaceState.hpp"
++
++#include <algorithm>
++#include <format>
++
++using namespace Desktop;
++using namespace Desktop::Scratch;
++
++static constexpr const char* WS_PREFIX = "special:scratch:";
++
++UP<CScratchManager>&         Scratch::manager() {
++    static UP<CScratchManager> manager = makeUnique<CScratchManager>();
++    return manager;
++}
++
++std::string CScratchManager::bagWorkspaceName(const std::string& bag) {
++    return std::string{WS_PREFIX} + (bag.empty() ? DEFAULT_BAG : bag);
++}
++
++bool CScratchManager::isBagWorkspaceName(const std::string& name) {
++    return name.starts_with(WS_PREFIX);
++}
++
++CScratchManager::CScratchManager() {
++    m_listeners.windowActive = Event::bus()->m_events.window.active.listen([this](PHLWINDOW window, eFocusReason reason) { autoHideFor(window); });
++
++    m_listeners.windowDestroy = Event::bus()->m_events.window.destroy.listen([this](PHLWINDOWREF window) { prune(); });
++}
++
++void CScratchManager::onExplicitMove(PHLWINDOW window, PHLWORKSPACE target) {
++    // Not the window.moveToWorkspace event: a window changes workspace for all sorts of
++    // reasons that are not the user giving it away. Dragging it across a monitor border
++    // reassigns it to that monitor's workspace, and a client asking for fullscreen on
++    // another output does too. Only a deliberate "send this window there" lands here.
++    if (m_movingSelf || !window || !target)
++        return;
++
++    // our own shuffling between the desktop and a bag doesn't count either.
++    if (isBagWorkspaceName(target->addressableName()))
++        return;
++
++    forget(window);
++}
++
++CScratchManager::SEntry* CScratchManager::entryFor(PHLWINDOW window) {
++    if (!window)
++        return nullptr;
++
++    const auto IT = std::ranges::find_if(m_entries, [&window](const auto& e) { return e.window.lock() == window; });
++    return IT == m_entries.end() ? nullptr : &*IT;
++}
++
++const CScratchManager::SEntry* CScratchManager::entryFor(PHLWINDOW window) const {
++    if (!window)
++        return nullptr;
++
++    const auto IT = std::ranges::find_if(m_entries, [&window](const auto& e) { return e.window.lock() == window; });
++    return IT == m_entries.end() ? nullptr : &*IT;
++}
++
++void CScratchManager::prune() {
++    std::erase_if(m_entries, [](const auto& e) { return !e.window || !e.window->mapped(); });
++}
++
++bool CScratchManager::isScratch(PHLWINDOW window) const {
++    return entryFor(window) != nullptr;
++}
++
++bool CScratchManager::isStashed(PHLWINDOW window) const {
++    const auto ENTRY = entryFor(window);
++    if (!ENTRY || !window->m_workspace)
++        return false;
++
++    return window->m_workspace->addressableName() == bagWorkspaceName(ENTRY->bag);
++}
++
++std::string CScratchManager::bagOf(PHLWINDOW window) const {
++    const auto ENTRY = entryFor(window);
++    return ENTRY ? ENTRY->bag : "";
++}
++
++std::vector<PHLWINDOW> CScratchManager::windowsIn(const std::string& bag) const {
++    const auto             BAG = bag.empty() ? DEFAULT_BAG : bag;
++
++    std::vector<PHLWINDOW> result;
++    for (const auto& e : m_entries) {
++        if (e.bag != BAG || !e.window)
++            continue;
++
++        result.emplace_back(e.window.lock());
++    }
++
++    return result;
++}
++
++void CScratchManager::adopt(PHLWINDOW window, const std::string& bag) {
++    if (!window)
++        return;
++
++    prune();
++    forget(window);
++    m_entries.emplace_back(SEntry{.window = window, .bag = bag.empty() ? DEFAULT_BAG : bag});
++}
++
++void CScratchManager::forget(PHLWINDOW window) {
++    std::erase_if(m_entries, [&window](const auto& e) { return e.window.lock() == window; });
++}
++
++PHLWORKSPACE CScratchManager::bagWorkspace(const std::string& bag, bool create) {
++    const auto NAME = bagWorkspaceName(bag);
++
++    if (const auto WORKSPACE = State::workspaceState()->query().address(NAME).run(); WORKSPACE)
++        return WORKSPACE;
++
++    if (!create)
++        return nullptr;
++
++    const auto MONITOR = focusState()->monitor();
++    if (!MONITOR)
++        return nullptr;
++
++    return State::workspaceState()->createSpecial(NAME, MONITOR, false);
++}
++
++void CScratchManager::ensureFloating(PHLWINDOW window) {
++    if (window->isFloating())
++        return;
++
++    // NOLINTNEXTLINE(bugprone-unused-return-value)
++    Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_ENABLE, window);
++}
++
++void CScratchManager::placeOnMonitor(PHLWINDOW window, PHLMONITOR monitor) {
++    static auto PCENTER = CConfigValue<Config::BOOL>("scratch:center_on_show");
++
++    if (!monitor)
++        return;
++
++    const auto USABLE = monitor->logicalBoxMinusReserved();
++    const auto SIZE   = window->layoutTarget()->position().size();
++    const auto BOX    = CBox{window->layoutTarget()->position().pos(), SIZE};
++
++    // keep the spot the user last dragged it to, as long as it's still on this monitor.
++    if (!*PCENTER && USABLE.containsPoint(BOX.middle()))
++        return;
++
++    window->layoutTarget()->setPositionGlobal(CBox{USABLE.middle() - SIZE / 2.F, SIZE});
++}
++
++CScratchManager::Result CScratchManager::moveToBag(PHLWINDOW window, const std::string& bag) {
++    const auto WORKSPACE = bagWorkspace(bag, true);
++    if (!WORKSPACE)
++        return std::unexpected("could not create the scratch workspace");
++
++    if (window->m_workspace == WORKSPACE)
++        return {};
++
++    if (Fullscreen::controller()->isFullscreen(window))
++        Fullscreen::controller()->setFullscreenMode(window, Fullscreen::FSMODE_NONE);
++
++    m_movingSelf = true;
++    // NOLINTNEXTLINE(bugprone-unused-return-value)
++    const auto RESULT = Config::Actions::moveToWorkspace(WORKSPACE, true, window);
++    m_movingSelf      = false;
++    WORKSPACE->ready();
++
++    if (!RESULT)
++        return std::unexpected(RESULT.error().message);
++
++    return {};
++}
++
++CScratchManager::Result CScratchManager::stash(PHLWINDOW window, const std::string& bag) {
++    static auto PWIDTH  = CConfigValue<Config::FLOAT>("scratch:default_width");
++    static auto PHEIGHT = CConfigValue<Config::FLOAT>("scratch:default_height");
++
++    prune();
++
++    if (!window || !window->mapped())
++        return std::unexpected("no window to stash");
++
++    const auto ENTRY = entryFor(window);
++    // a named bag wins; without one, a window goes back to the bag it came from.
++    const std::string TARGET_BAG = !bag.empty() ? bag : (ENTRY ? ENTRY->bag : DEFAULT_BAG);
++
++    // a pinned window can't live on a special workspace.
++    if ((window->m_state & View::WINDOW_STATE_PINNED)) {
++        // NOLINTNEXTLINE(bugprone-unused-return-value)
++        Config::Actions::pinWindow(Config::Actions::TOGGLE_ACTION_DISABLE, window);
++    }
++
++    const bool WAS_TILED = !window->isFloating();
++    ensureFloating(window);
++
++    // a window that has never floated has no geometry worth remembering: give it one.
++    if (WAS_TILED && !ENTRY) {
++        if (const auto MONITOR = window->m_monitor.lock(); MONITOR) {
++            const auto USABLE = MONITOR->logicalBoxMinusReserved();
++            const auto SIZE   = Vector2D{USABLE.w * *PWIDTH, USABLE.h * *PHEIGHT};
++            window->layoutTarget()->setPositionGlobal(CBox{USABLE.middle() - SIZE / 2.F, SIZE});
++            window->layoutTarget()->rememberFloatingSize(SIZE);
++        }
++    }
++
++    if (const auto RESULT = moveToBag(window, TARGET_BAG); !RESULT)
++        return RESULT;
++
++    forget(window);
++    // freshly put away, so it's the last one showNext() will reach for.
++    m_entries.emplace_back(SEntry{.window = window, .bag = TARGET_BAG});
++
++    return {};
++}
++
++CScratchManager::Result CScratchManager::show(PHLWINDOW window) {
++    prune();
++
++    const auto ENTRY = entryFor(window);
++    if (!ENTRY)
++        return std::unexpected("window is not in the scratch");
++
++    const auto MONITOR = focusState()->monitor();
++    if (!MONITOR || !MONITOR->m_activeWorkspace)
++        return std::unexpected("no focused workspace to show it on");
++
++    const auto WORKSPACE = MONITOR->m_activeWorkspace;
++
++    ensureFloating(window);
++
++    if (window->m_workspace != WORKSPACE) {
++        m_movingSelf = true;
++        Desktop::globalWindowController()->moveWindowToWorkspace(window, WORKSPACE);
++        m_movingSelf = false;
++    }
++
++    placeOnMonitor(window, MONITOR);
++
++    windowState()->raise(window);
++    focusState()->fullWindowFocus(window, FOCUS_REASON_KEYBIND);
++    window->warpCursor();
++
++    return {};
++}
++
++CScratchManager::Result CScratchManager::hide(PHLWINDOW window) {
++    prune();
++
++    const auto ENTRY = entryFor(window);
++    if (!ENTRY)
++        return std::unexpected("window is not in the scratch");
++
++    if (isStashed(window))
++        return {};
++
++    const auto BAG = ENTRY->bag;
++
++    if (const auto RESULT = moveToBag(window, BAG); !RESULT)
++        return RESULT;
++
++    forget(window);
++    m_entries.emplace_back(SEntry{.window = window, .bag = BAG});
++
++    return {};
++}
++
++CScratchManager::Result CScratchManager::toggle(PHLWINDOW window) {
++    if (!isScratch(window))
++        return std::unexpected("window is not in the scratch");
++
++    return isStashed(window) ? show(window) : hide(window);
++}
++
++CScratchManager::Result CScratchManager::showNext(const std::string& bag) {
++    prune();
++
++    const auto BAG = bag.empty() ? DEFAULT_BAG : bag;
++
++    const auto MONITOR = focusState()->monitor();
++    if (!MONITOR || !MONITOR->m_activeWorkspace)
++        return std::unexpected("no focused workspace to show it on");
++
++    std::vector<PHLWINDOW> stashed, outHere, outElsewhere;
++
++    for (const auto& e : m_entries) {
++        if (e.bag != BAG || !e.window)
++            continue;
++
++        const auto WINDOW = e.window.lock();
++
++        if (isStashed(WINDOW))
++            stashed.emplace_back(WINDOW);
++        else if (WINDOW->m_workspace == MONITOR->m_activeWorkspace)
++            outHere.emplace_back(WINDOW);
++        else
++            outElsewhere.emplace_back(WINDOW);
++    }
++
++    if (stashed.empty() && outHere.empty() && outElsewhere.empty())
++        return std::unexpected(std::format("nothing in the \"{}\" scratch bag", BAG));
++
++    // out and focused: put it away. out but not focused: focus it.
++    if (!outHere.empty()) {
++        const auto FOCUSED = focusState()->window();
++        if (std::ranges::contains(outHere, FOCUSED))
++            return hide(FOCUSED);
++
++        focusState()->fullWindowFocus(outHere.front(), FOCUS_REASON_KEYBIND);
++        outHere.front()->warpCursor();
++        return {};
++    }
++
++    // out, but on some other workspace: bring it here.
++    if (!outElsewhere.empty())
++        return show(outElsewhere.front());
++
++    return show(stashed.front());
++}
++
++CScratchManager::Result CScratchManager::hideBag(const std::string& bag) {
++    prune();
++
++    const auto  BAG = bag.empty() ? DEFAULT_BAG : bag;
++
++    bool        hidAny = false;
++    std::string error;
++
++    for (const auto& window : windowsIn(BAG)) {
++        if (isStashed(window))
++            continue;
++
++        if (const auto RESULT = hide(window); RESULT)
++            hidAny = true;
++        else
++            error = RESULT.error();
++    }
++
++    if (!hidAny && !error.empty())
++        return std::unexpected(error);
++
++    return {};
++}
++
++void CScratchManager::autoHideFor(PHLWINDOW focused) {
++    static auto PAUTOHIDE = CConfigValue<Config::BOOL>("scratch:auto_hide");
++
++    if (!*PAUTOHIDE || m_autoHiding || m_entries.empty())
++        return;
++
++    std::vector<PHLWINDOWREF> toHide;
++
++    for (const auto& e : m_entries) {
++        const auto WINDOW = e.window.lock();
++        if (!WINDOW || WINDOW == focused || isStashed(WINDOW))
++            continue;
++
++        toHide.emplace_back(e.window);
++    }
++
++    if (toHide.empty())
++        return;
++
++    // we're inside a focus change: don't move windows around under it.
++    g_pEventLoopManager->doLater([this, toHide = std::move(toHide)] {
++        m_autoHiding = true;
++
++        for (const auto& w : toHide) {
++            const auto WINDOW = w.lock();
++            if (!WINDOW || WINDOW == focusState()->window())
++                continue;
++
++            // NOLINTNEXTLINE(bugprone-unused-return-value)
++            hide(WINDOW);
++        }
++
++        m_autoHiding = false;
++    });
++}
+diff --git a/src/desktop/scratch/ScratchManager.hpp b/src/desktop/scratch/ScratchManager.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/desktop/scratch/ScratchManager.hpp
+@@ -0,0 +1,89 @@
++#pragma once
++
++#include "../DesktopTypes.hpp"
++#include "../../helpers/memory/Memory.hpp"
++#include "../../helpers/signal/Signal.hpp"
++
++#include <expected>
++#include <string>
++#include <vector>
++
++namespace Desktop::Scratch {
++    // The bag a window lands in when none is named.
++    inline constexpr const char* DEFAULT_BAG = "default";
++
++    // An i3-like scratchpad: a set of named bags of hidden floating windows, each bag
++    // backed by a special workspace that is never shown as a whole. Windows are taken
++    // out one at a time, onto whatever workspace the user is looking at.
++    class CScratchManager {
++      public:
++        CScratchManager();
++        ~CScratchManager() = default;
++
++        CScratchManager(const CScratchManager&) = delete;
++        CScratchManager(CScratchManager&)       = delete;
++        CScratchManager(CScratchManager&&)      = delete;
++
++        using Result = std::expected<void, std::string>;
++
++        // Puts a window away. Adds it to the bag if it isn't in one yet.
++        Result stash(PHLWINDOW window, const std::string& bag = DEFAULT_BAG);
++        // Takes a window out onto the currently focused workspace.
++        Result show(PHLWINDOW window);
++        // Sends a window that is out back to its own bag.
++        Result hide(PHLWINDOW window);
++        Result toggle(PHLWINDOW window);
++
++        // i3's `scratchpad show`: hides the bag's window if it's the focused one, focuses it if
++        // it's out but not focused, and otherwise takes out the one that's been away the longest.
++        Result showNext(const std::string& bag = DEFAULT_BAG);
++        // Sends every window of a bag that is currently out back into it.
++        Result hideBag(const std::string& bag = DEFAULT_BAG);
++
++        // Records a window that the `scratch` window rule already placed in its bag.
++        void adopt(PHLWINDOW window, const std::string& bag);
++        // The user sent a window to a workspace by hand: it stops being ours.
++        void onExplicitMove(PHLWINDOW window, PHLWORKSPACE target);
++        // Drops a window out of the scratch entirely, leaving it where it is.
++        void                   forget(PHLWINDOW window);
++
++        bool                   isScratch(PHLWINDOW window) const;
++        bool                   isStashed(PHLWINDOW window) const;
++        std::string            bagOf(PHLWINDOW window) const;
++        std::vector<PHLWINDOW> windowsIn(const std::string& bag) const;
++
++        // The name of the special workspace backing a bag.
++        static std::string bagWorkspaceName(const std::string& bag);
++        static bool        isBagWorkspaceName(const std::string& name);
++
++      private:
++        struct SEntry {
++            PHLWINDOWREF window;
++            std::string  bag;
++        };
++
++        // Least recently put away first: showNext() takes from the front, stashing pushes to the back.
++        std::vector<SEntry> m_entries;
++
++        // true while we move a window between workspaces ourselves, so that the
++        // moveToWorkspace listener doesn't read our own move as the user taking the window out.
++        bool          m_movingSelf = false;
++        bool          m_autoHiding = false;
++
++        SEntry*       entryFor(PHLWINDOW window);
++        const SEntry* entryFor(PHLWINDOW window) const;
++        void          prune();
++        PHLWORKSPACE  bagWorkspace(const std::string& bag, bool create);
++        Result        moveToBag(PHLWINDOW window, const std::string& bag);
++        void          ensureFloating(PHLWINDOW window);
++        void          placeOnMonitor(PHLWINDOW window, PHLMONITOR monitor);
++        void          autoHideFor(PHLWINDOW focused);
++
++        struct {
++            CHyprSignalListener windowActive;
++            CHyprSignalListener windowDestroy;
++        } m_listeners;
++    };
++
++    UP<CScratchManager>& manager();
++};
+diff --git a/src/desktop/view/window/Window.cpp b/src/desktop/view/window/Window.cpp
+--- a/src/desktop/view/window/Window.cpp
++++ b/src/desktop/view/window/Window.cpp
+@@ -16,6 +16,7 @@
+ #include <fstream>
+ #include <string_view>
+ #include "Window.hpp"
++#include "../../scratch/ScratchManager.hpp"
+ #include "WindowEffectsController.hpp"
+ #include "WindowFullscreenPolicy.hpp"
+ #include "WindowGroupMembership.hpp"
+@@ -485,7 +486,7 @@
+     m_swallowing->moveToWorkspace(pWorkspace);
+ 
+     if (OLDWORKSPACE && OLDWORKSPACE->type() == Workspace::eWorkspaceType::SPECIAL && OLDWORKSPACE->getWindowCount() == 0 && *PCLOSEONLASTSPECIAL) {
+-        if (const auto PMONITOR = OLDWORKSPACE->m_monitor.lock(); PMONITOR)
++        if (const auto PMONITOR = OLDWORKSPACE->m_monitor.lock(); PMONITOR && PMONITOR->m_activeSpecialWorkspace == OLDWORKSPACE)
+             PMONITOR->setSpecialWorkspace(nullptr);
+     }
+ }
+@@ -1177,6 +1178,7 @@
+ 
+     // check for token
+     std::string                              requestedWorkspace = "";
++    std::string                              scratchBag;
+     std::optional<State::Workspace::STarget> requestedWorkspaceTarget;
+     bool                                     workspaceSilent = false;
+ 
+@@ -1286,6 +1288,16 @@
+                 requestedWorkspace = "";
+ 
+             LOG(Log::DEBUG, "Rule workspace matched by {}, {} applied.", m_self.lock(), m_ruleApplicator->static_.workspace);
++            requestedFSMonitor = MONITOR_INVALID;
++        }
++
++        if (m_ruleApplicator->static_.scratch) {
++            const auto& BAG = *m_ruleApplicator->static_.scratch;
++            scratchBag      = (BAG == "true" || BAG == "1" || BAG == "yes" || BAG == "on") ? Desktop::Scratch::DEFAULT_BAG : BAG;
++            requestedWorkspaceTarget.reset();
++            requestedWorkspace                 = Desktop::Scratch::CScratchManager::bagWorkspaceName(scratchBag) + " silent";
++            m_ruleApplicator->static_.floating = true;
++            m_ruleApplicator->static_.pin      = false;
+             requestedFSMonitor = MONITOR_INVALID;
+         }
+ 
+@@ -1406,6 +1418,9 @@
+             workspaceSilent = false;
+     }
+ 
++    if (!scratchBag.empty())
++        Desktop::Scratch::manager()->adopt(m_self.lock(), scratchBag);
++
+     if (m_fullscreenPolicy->requestSuppression().fullscreenOutput)
+         requestedFSMonitor = MONITOR_INVALID;
+     else if (requestedFSMonitor != MONITOR_INVALID) {
+diff --git a/src/ipc/s1/Commands.cpp b/src/ipc/s1/Commands.cpp
+--- a/src/ipc/s1/Commands.cpp
++++ b/src/ipc/s1/Commands.cpp
+@@ -1,4 +1,5 @@
+ #include "Commands.hpp"
++#include "../../desktop/scratch/ScratchManager.hpp"
+ #include "../../desktop/view/window/WindowFullscreenPolicy.hpp"
+ #include "../../desktop/view/window/WindowGroupMembership.hpp"
+ #include "../../desktop/view/window/WindowPresentation.hpp"
+@@ -483,6 +484,7 @@
+     "allowedOverFullscreen": {},
+     "grouped": [{}],
+     "tags": [{}],
++    "scratch": "{}",
+     "swallowing": "0x{:x}",
+     "focusHistoryID": {},
+     "inhibitingIdle": {},
+@@ -512,6 +514,7 @@
+             escapeJSONStrings(Fullscreen::controller()->getFullscreenHandlerNameAsString(w)), (w->fullscreenPolicy().allowedOverFullscreen() ? "true" : "false"),
+             getGroupedData(w, format),
+             getTagsData(w, format),
++            escapeJSONStrings(Desktop::Scratch::manager()->bagOf(w)),
+             rc<uintptr_t>(w->swallowing().swallowee().get()),
+             getFocusHistoryID(w), (g_pInputManager->isWindowInhibiting(w, false) ? "true" : "false"),
+             escapeJSONStrings(METADATA.tag.value_or("")),
+@@ -524,7 +527,8 @@
+             "{}\n\tclass: {}\n\ttitle: "
+             "{}\n\tinitialClass: {}\n\tinitialTitle: {}\n\tpid: "
+             "{}\n\txwayland: {}\n\tpinned: {}\n\tpinFullscreened: "
+-            "{}\n\tfullscreen: {}\n\tfullscreenClient: {}\n\tfullscreenHandler: {}\n\tallowedOverFullscreen: {}\n\tgrouped: {}\n\ttags: {}\n\tswallowing: {:x}\n\tfocusHistoryID: "
++            "{}\n\tfullscreen: {}\n\tfullscreenClient: {}\n\tfullscreenHandler: {}\n\tallowedOverFullscreen: {}\n\tgrouped: {}\n\ttags: {}\n\tscratch: {}\n\tswallowing: "
++            "{:x}\n\tfocusHistoryID: "
+             "{}\n\tinhibitingIdle: "
+             "{}\n\txdgTag: "
+             "{}\n\txdgDescription: {}\n\tcontentType: {}\n\ttearingHint: {}\n\tstableID: {:x}\n\n",
+@@ -555,6 +559,7 @@
+             sc<int>(w->fullscreenPolicy().allowedOverFullscreen()),
+             getGroupedData(w, format),
+             getTagsData(w, format),
++            Desktop::Scratch::manager()->bagOf(w),
+             rc<uintptr_t>(w->swallowing().swallowee().get()),
+             getFocusHistoryID(w),
+             sc<int>(g_pInputManager->isWindowInhibiting(w, false)),
+diff --git a/tests/config/lua/LuaBindingsInternal.cpp b/tests/config/lua/LuaBindingsInternal.cpp
+--- a/tests/config/lua/LuaBindingsInternal.cpp
++++ b/tests/config/lua/LuaBindingsInternal.cpp
+@@ -221,6 +221,20 @@
+ 
+     const auto callbackResult = m_manager->eval("assert(calls == 2)");
+     EXPECT_FALSE(callbackResult.has_value()) << callbackResult.value_or("");
++    EXPECT_EQ(lua_gettop(m_lua), 0);
++}
++
++TEST_F(CConfigLuaDispatchers, scratchFactoriesProduceBindableDispatchers) {
++    const auto result = m_manager->eval(R"-(
++        for _, name in ipairs({ 'stash', 'show', 'hide' }) do
++            local factory = hl.dsp.scratch[name]
++            local dispatcher = factory({ bag = 'test', window = 'class:kittyScratch' })
++            assert(type(dispatcher) == 'userdata')
++            assert(hl.bind('SUPER + Q', dispatcher) ~= nil)
++            assert(type(factory()) == 'userdata')
++        end
++    )-");
++    EXPECT_FALSE(result.has_value()) << result.value_or("");
+     EXPECT_EQ(lua_gettop(m_lua), 0);
+ }
+ 
+@@ -344,6 +358,9 @@
+         {"workspace.move", "{ monitor = 'DP-1' }"},
+         {"workspace.swap_monitors", "{ monitor1 = 'DP-1', monitor2 = 'DP-2' }"},
+         {"workspace.toggle_special", "'test'"},
++        {"scratch.stash", "{}"},
++        {"scratch.show", "{}"},
++        {"scratch.hide", "{}"},
+         {"exec_cmd", "'true', { float = true }", 2},
+         {"exec_raw", "'true'"},
+         {"exit", "", 0},

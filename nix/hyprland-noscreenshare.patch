@@ -1,0 +1,677 @@
+no_screen_share: exclude private content from captures and preserve visual focus
+
+Base: Hyprland 0.57.0, nixpkgs 1c89083e451e891152365b799595cf7790a43325.
+Ported to explicit render contexts, window backends/presentation and socket IPC.
+Uses SFadeoutSource privacy for windows, layers and popups. Nested passes restore
+previous mirror masks. Includes capture-state and headless focus regressions.
+Apply before hyprland-scratch.patch.
+
+diff --git a/hyprtester/src/tests/main/focus.cpp b/hyprtester/src/tests/main/focus.cpp
+--- a/hyprtester/src/tests/main/focus.cpp
++++ b/hyprtester/src/tests/main/focus.cpp
+@@ -165,3 +165,28 @@
+ 
+     ASSERT(getFromSocket("/activewindow"), "Invalid");
+ }
++
++TEST_CASE(noScreenShareFocus) {
++    CScopeGuard cleanup{[] {
++        Tests::killAllWindows();
++        getFromSocket("/eval hl.window_rule({ name = 'privacy-focus-test', enabled = false })");
++    }};
++    OK(getFromSocket("/dispatch hl.dsp.focus({ workspace = 'name:privacy-focus' })"));
++    SPAWN_KITTY("PrivacyVisible", {"--title", "PrivacyVisible"});
++    Tests::waitUntilWindowsN(1);
++    Tests::sync();
++    EXPECT_CONTAINS(getFromSocket("/activeworkspace"), "lastwindowtitle: PrivacyVisible");
++
++    OK(getFromSocket("/eval hl.window_rule({ name = 'privacy-focus-test', match = { class = '^PrivacyHidden$' }, no_screen_share = true })"));
++    SPAWN_KITTY("PrivacyHidden", {"--title", "PrivacyHidden"});
++    Tests::waitUntilWindowsN(2);
++    Tests::sync();
++    // Keyboard focus moves, but workspace metadata shown by bars stays public.
++    EXPECT_CONTAINS(getFromSocket("/activewindow"), "PrivacyHidden");
++    EXPECT_CONTAINS(getFromSocket("/activeworkspace"), "lastwindowtitle: PrivacyVisible");
++    EXPECT_NOT_CONTAINS(getFromSocket("/activeworkspace"), "lastwindowtitle: PrivacyHidden");
++
++    OK(getFromSocket("/dispatch hl.dsp.focus({ window = 'class:PrivacyVisible' })"));
++    Tests::sync();
++    EXPECT_CONTAINS(getFromSocket("/activewindow"), "PrivacyVisible");
++}
+diff --git a/src/desktop/state/FocusState.cpp b/src/desktop/state/FocusState.cpp
+--- a/src/desktop/state/FocusState.cpp
++++ b/src/desktop/state/FocusState.cpp
+@@ -133,6 +133,7 @@
+ 
+         const auto PLASTWINDOW = m_focusWindow.lock();
+         m_focusWindow.reset();
++        updateVisualWindow();
+ 
+         if (PLASTWINDOW && PLASTWINDOW->mapped()) {
+             PLASTWINDOW->m_ruleApplicator->propertiesChanged(Rule::RULE_PROP_FOCUS);
+@@ -185,6 +186,7 @@
+     const auto PLASTWINDOW = m_focusWindow.lock();
+     m_focusWindow          = pWindow;
+     pWindow->m_workspace->rememberFocusedWindow(pWindow);
++    updateVisualWindow();
+ 
+     /* If special fallthrough is enabled, this behavior will be disabled, as I have no better idea of nicely tracking which
+        window focuses are "via keybinds" and which ones aren't. */
+@@ -197,12 +199,15 @@
+         PLASTWINDOW->m_ruleApplicator->propertiesChanged(Rule::RULE_PROP_FOCUS);
+         PLASTWINDOW->presentation().refreshValues();
+ 
+-        if (!pWindow->backend().isX11() || !pWindow->backend().traits().overrideRedirect)
++        const bool KEEPS_LOOK = PLASTWINDOW != pWindow && PLASTWINDOW == visualWindow() && !PLASTWINDOW->backend().isX11();
++        if ((!pWindow->backend().isX11() || !pWindow->backend().traits().overrideRedirect) && !KEEPS_LOOK)
+             g_pXWaylandManager->activateWindow(PLASTWINDOW, false);
+     }
+ 
+     const auto PWINDOWSURFACE = surface ? surface : pWindow->wlSurface()->resource();
++    g_pSeatManager->m_keepClientFocusedOnNextChange = pWindow->m_ruleApplicator->noScreenShare().valueOrDefault();
+     rawSurfaceFocus(PWINDOWSURFACE, pWindow);
++    g_pSeatManager->m_keepClientFocusedOnNextChange = false;
+ 
+     g_pXWaylandManager->activateWindow(pWindow, true); // sets the m_pLastWindow
+ 
+@@ -213,9 +218,11 @@
+     if (pWindow->m_hints & Desktop::View::WINDOW_HINT_URGENT)
+         pWindow->m_hints &= ~Desktop::View::WINDOW_HINT_URGENT;
+ 
+-    // Send an event
+-    IPC::Socket2::sock()->postEvent({.event = "activewindow", .data = std::format("{},{}", pWindow->metadata().appID(), pWindow->metadata().title())});
+-    IPC::Socket2::sock()->postEvent({.event = "activewindowv2", .data = std::format("{:x}", rc<uintptr_t>(pWindow.get()))});
++    // Private windows must not change the active window reported to bars.
++    if (!pWindow->m_ruleApplicator->noScreenShare().valueOrDefault()) {
++        IPC::Socket2::sock()->postEvent({.event = "activewindow", .data = std::format("{},{}", pWindow->metadata().appID(), pWindow->metadata().title())});
++        IPC::Socket2::sock()->postEvent({.event = "activewindowv2", .data = std::format("{:x}", rc<uintptr_t>(pWindow.get()))});
++    }
+ 
+     Event::bus()->m_events.window.active.emit(pWindow, reason);
+ 
+@@ -298,12 +305,40 @@
+     return m_focusWindow.lock();
+ }
+ 
++PHLWINDOW CFocusState::visualWindow() {
++    const auto FOCUS = m_focusWindow.lock();
++    if (!FOCUS || !FOCUS->m_ruleApplicator->noScreenShare().valueOrDefault())
++        return FOCUS;
++
++    const auto VISUAL = m_visualFocusWindow.lock();
++    return VISUAL && VISUAL->mapped() ? VISUAL : FOCUS;
++}
++
++void CFocusState::updateVisualWindow() {
++    const auto FOCUS = m_focusWindow.lock();
++
++    // a hidden window took the focus: whatever looked focused keeps looking focused
++    if (FOCUS && FOCUS->m_ruleApplicator->noScreenShare().valueOrDefault())
++        return;
++
++    const auto OLDVISUAL = m_visualFocusWindow.lock();
++    m_visualFocusWindow  = FOCUS;
++
++    if (OLDVISUAL && OLDVISUAL != FOCUS && OLDVISUAL->mapped()) {
++        OLDVISUAL->presentation().refreshValues();
++
++        if (!OLDVISUAL->backend().isX11())
++            OLDVISUAL->backend().setActive(false);
++    }
++}
++
+ PHLMONITOR CFocusState::monitor() {
+     return m_focusMonitor.lock();
+ }
+ 
+ void CFocusState::resetWindowFocus() {
+     m_focusWindow.reset();
++    m_visualFocusWindow.reset();
+     m_focusSurface.reset();
+ }
+ 
+diff --git a/src/desktop/state/FocusState.hpp b/src/desktop/state/FocusState.hpp
+--- a/src/desktop/state/FocusState.hpp
++++ b/src/desktop/state/FocusState.hpp
+@@ -51,11 +51,18 @@
+ 
+         SP<CWLSurfaceResource> surface();
+         PHLWINDOW              window();
++        // the window that looks focused: borders, opacity, dim, shadows etc.
++        // Same as window(), unless a no_screen_share window has the focus: then it's the window that had it before,
++        // so that focusing a hidden window doesn't change how the desktop looks.
++        PHLWINDOW              visualWindow();
+         PHLMONITOR             monitor();
+ 
+       private:
+         WP<CWLSurfaceResource> m_focusSurface;
+         PHLWINDOWREF           m_focusWindow;
++        PHLWINDOWREF           m_visualFocusWindow;
++
++        void                   updateVisualWindow();
+         PHLMONITORREF          m_focusMonitor;
+ 
+         CHyprSignalListener    m_windowOpen, m_windowClose;
+diff --git a/src/desktop/view/window/Window.cpp b/src/desktop/view/window/Window.cpp
+--- a/src/desktop/view/window/Window.cpp
++++ b/src/desktop/view/window/Window.cpp
+@@ -909,7 +909,7 @@
+         IPC::Socket2::sock()->postEvent({.event = "windowtitlev2", .data = std::format("{:x},{}", rc<uintptr_t>(this), m_metadata->title())});
+         Event::bus()->m_events.window.title.emit(m_self.lock());
+ 
+-        if (m_self == Desktop::focusState()->window()) { // if it's the active, let's post an event to update others
++        if (m_self == Desktop::focusState()->window() && !m_ruleApplicator->noScreenShare().valueOrDefault()) {
+             IPC::Socket2::sock()->postEvent({.event = "activewindow", .data = std::format("{},{}", m_metadata->appID(), m_metadata->title())});
+             IPC::Socket2::sock()->postEvent({.event = "activewindowv2", .data = std::format("{:x}", rc<uintptr_t>(this))});
+ 
+@@ -924,7 +924,7 @@
+     if (m_metadata->updateAppID(NEWCLASS)) {
+         Event::bus()->m_events.window.class_.emit(m_self.lock());
+ 
+-        if (m_self == Desktop::focusState()->window()) { // if it's the active, let's post an event to update others
++        if (m_self == Desktop::focusState()->window() && !m_ruleApplicator->noScreenShare().valueOrDefault()) {
+             IPC::Socket2::sock()->postEvent({.event = "activewindow", .data = std::format("{},{}", m_metadata->appID(), m_metadata->title())});
+             IPC::Socket2::sock()->postEvent({.event = "activewindowv2", .data = std::format("{:x}", rc<uintptr_t>(this))});
+ 
+diff --git a/src/desktop/view/window/WindowPresentation.cpp b/src/desktop/view/window/WindowPresentation.cpp
+--- a/src/desktop/view/window/WindowPresentation.cpp
++++ b/src/desktop/view/window/WindowPresentation.cpp
+@@ -476,13 +476,13 @@
+ 
+     if (Fullscreen::controller()->getFullscreenModes(m_window.m_self.lock()).internal == Fullscreen::FSMODE_FULLSCREEN)
+         *alpha(WINDOW_ALPHA_ACTIVE) = m_window.m_ruleApplicator->alphaFullscreen().valueOrDefault().applyAlpha(*PFULLSCREENALPHA);
+-    else if (m_window.m_self == Desktop::focusState()->window())
++    else if (m_window.m_self == Desktop::focusState()->visualWindow())
+         *alpha(WINDOW_ALPHA_ACTIVE) = m_window.m_ruleApplicator->alpha().valueOrDefault().applyAlpha(*PACTIVEALPHA);
+     else
+         *alpha(WINDOW_ALPHA_ACTIVE) = m_window.m_ruleApplicator->alphaInactive().valueOrDefault().applyAlpha(*PINACTIVEALPHA);
+ 
+     float goalDim = 1.F;
+-    if (m_window.m_self == Desktop::focusState()->window() || m_window.m_ruleApplicator->noDim().valueOrDefault() || !*PDIMENABLED)
++    if (m_window.m_self == Desktop::focusState()->visualWindow() || m_window.m_ruleApplicator->noDim().valueOrDefault() || !*PDIMENABLED)
+         goalDim = 0.F;
+     else
+         goalDim = *PDIMSTRENGTH;
+diff --git a/src/ipc/s1/Commands.cpp b/src/ipc/s1/Commands.cpp
+--- a/src/ipc/s1/Commands.cpp
++++ b/src/ipc/s1/Commands.cpp
+@@ -597,7 +597,17 @@
+ }
+ 
+ std::string CCommandFormatter::getWorkspaceData(PHLWORKSPACE w, eHyprCtlOutputFormat format) {
+-    const auto  PLASTW     = w->getLastFocusedWindow();
++    auto PLASTW = w->getLastFocusedWindow();
++    if (PLASTW && PLASTW->m_ruleApplicator->noScreenShare().valueOrDefault()) {
++        PLASTW.reset();
++        for (const auto& ref : Desktop::History::windowTracker()->historyForWorkspace(w) | std::views::reverse) {
++            const auto WINDOW = ref.lock();
++            if (!WINDOW || !WINDOW->mapped() || WINDOW->m_ruleApplicator->noScreenShare().valueOrDefault())
++                continue;
++            PLASTW = WINDOW;
++            break;
++        }
++    }
+     const auto  PMONITOR   = w->m_monitor.lock();
+     const auto  REGULAR    = dynamicPointerCast<Workspace::CRegularWorkspace>(w);
+     const bool  PERSISTENT = REGULAR && REGULAR->isPersistent();
+diff --git a/src/managers/SeatManager.cpp b/src/managers/SeatManager.cpp
+--- a/src/managers/SeatManager.cpp
++++ b/src/managers/SeatManager.cpp
+@@ -247,6 +247,11 @@
+ 
+     m_listeners.keyboardSurfaceDestroy.reset();
+ 
++    // no leave if the old client is to keep believing it's focused. It still gets its mods cleared and no more keys.
++    // If it's the same client as the new one, sendEnter() does the leave itself.
++    const bool KEEP_OLD_FOCUSED     = m_keepClientFocusedOnNextChange && surf;
++    m_keepClientFocusedOnNextChange = false;
++
+     // Don't gate leave on m_state.keyboardFocusResource — the WP can
+     // be stale. sendLeave no-ops on keyboards without m_currentSurface.
+     for (auto const& k : PROTO::seat->m_keyboards) {
+@@ -254,7 +259,8 @@
+             continue;
+ 
+         k->sendMods(0, m_keyboard->m_modifiersState.latched, m_keyboard->m_modifiersState.locked, m_keyboard->m_modifiersState.group);
+-        k->sendLeave();
++        if (!KEEP_OLD_FOCUSED)
++            k->sendLeave();
+     }
+ 
+     m_state.keyboardFocusResource.reset();
+diff --git a/src/managers/SeatManager.hpp b/src/managers/SeatManager.hpp
+--- a/src/managers/SeatManager.hpp
++++ b/src/managers/SeatManager.hpp
+@@ -81,6 +81,8 @@
+     void                       updateActiveKeyboardData(); // updates the clients with the keymap and repeat info
+ 
+     void                       setKeyboardFocus(SP<CWLSurfaceResource> surf);
++    // Preserve client-side active styling when a private window takes keyboard focus.
++    bool                       m_keepClientFocusedOnNextChange = false;
+     void                       sendKeyboardKey(uint32_t timeMs, uint32_t key, wl_keyboard_key_state state);
+     void                       sendKeyboardMods(uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group);
+ 
+diff --git a/src/managers/screenshare/ScreenshareFrame.cpp b/src/managers/screenshare/ScreenshareFrame.cpp
+--- a/src/managers/screenshare/ScreenshareFrame.cpp
++++ b/src/managers/screenshare/ScreenshareFrame.cpp
+@@ -239,94 +239,7 @@
+                           {0, 0, m_bufferSize.x, m_bufferSize.y});
+     ctx.m_data.renderModif.enabled = OLD;
+ 
+-    // render black boxes for noscreenshare
+-    auto hidePopups = [&](Vector2D popupBaseOffset) {
+-        return [&, popupBaseOffset](WP<Desktop::View::CPopup> popup, void*) {
+-            if (!popup->wlSurface() || !popup->wlSurface()->resource() || !popup->mapped() || !popup->acceptsInput() || !popup->alphaNonZero())
+-                return;
+-
+-            const auto popRel = popup->coordsRelativeToParent();
+-            popup->wlSurface()->resource()->breadthfirst(
+-                [&](SP<CWLSurfaceResource> surf, const Vector2D& localOff, void*) {
+-                    const auto size = surf->m_current.size;
+-                    const auto surfBox =
+-                        CBox{popupBaseOffset + popRel + localOff, size}.translate(PMONITOR->m_position).scale(PMONITOR->m_scale).translate(-m_session->m_captureBox.pos());
+-
+-                    if LIKELY (surfBox.w > 0 && surfBox.h > 0)
+-                        g_pHyprRenderer->draw(ctx, CRectPassElement::SRectData{.box = surfBox, .color = Colors::BLACK}, surfBox);
+-                },
+-                nullptr);
+-        };
+-    };
+-
+-    for (auto const& l : Desktop::layerState()->layers()) {
+-        if (!l->m_ruleApplicator->noScreenShare().valueOrDefault())
+-            continue;
+-
+-        if UNLIKELY (!l->mapped() || !l->acceptsInput() || !l->alphaNonZero())
+-            continue;
+-
+-        const auto REALPOS  = l->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+-        const auto REALSIZE = l->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+-
+-        const auto noScreenShareBox = CBox{REALPOS.x, REALPOS.y, std::max(REALSIZE.x, 5.0), std::max(REALSIZE.y, 5.0)}
+-                                          .translate(-PMONITOR->m_position)
+-                                          .scale(PMONITOR->m_scale)
+-                                          .translate(-m_session->m_captureBox.pos());
+-
+-        g_pHyprRenderer->draw(ctx, CRectPassElement::SRectData{.box = noScreenShareBox, .color = Colors::BLACK}, noScreenShareBox);
+-
+-        const auto     geom            = l->m_geometry;
+-        const Vector2D popupBaseOffset = REALPOS - Vector2D{geom.pos().x, geom.pos().y};
+-        if (l->popupHead())
+-            l->popupHead()->breadthfirst(hidePopups(popupBaseOffset), nullptr);
+-    }
+-
+-    for (auto const& w : Desktop::windowState()->windows()) {
+-        if (!w->m_ruleApplicator->noScreenShare().valueOrDefault())
+-            continue;
+-
+-        if (!g_pHyprRenderer->shouldRenderWindow(w, PMONITOR))
+-            continue;
+-
+-        if (w->isHidden())
+-            continue;
+-
+-        const auto PWORKSPACE = w->m_workspace;
+-
+-        if UNLIKELY (!PWORKSPACE && w->presentation().alphaValue(WINDOW_ALPHA_FADE) * w->presentation().alphaValue(WINDOW_ALPHA_FULLSCREEN) != 0.f)
+-            continue;
+-
+-        const auto renderOffset     = PWORKSPACE && !(w->m_state & WINDOW_STATE_PINNED) ? PWORKSPACE->m_renderOffset->value() : Vector2D{};
+-        const auto REALSIZE         = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+-        const auto REALPOS          = w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) + renderOffset;
+-        const auto noScreenShareBox = CBox{REALPOS.x, REALPOS.y, std::max(REALSIZE.x, 5.0), std::max(REALSIZE.y, 5.0)}
+-                                          .translate(-PMONITOR->m_position)
+-                                          .scale(PMONITOR->m_scale)
+-                                          .translate(-m_session->m_captureBox.pos());
+-
+-        // seems like rounding doesn't play well with how we manipulate the box position to render regions causing the window to leak through
+-        const auto dontRound     = m_session->m_captureBox.pos() != Vector2D() || Fullscreen::controller()->isFullscreen(w, Fullscreen::FSMODE_FULLSCREEN);
+-        const auto rounding      = dontRound ? 0 : w->presentation().rounding() * PMONITOR->m_scale;
+-        const auto roundingPower = dontRound ? 2.0f : w->presentation().roundingPower();
+-
+-        g_pHyprRenderer->draw(ctx,
+-                              CRectPassElement::SRectData{
+-                                  .box           = noScreenShareBox,
+-                                  .color         = Colors::BLACK,
+-                                  .round         = rounding,
+-                                  .roundingPower = roundingPower,
+-                              },
+-                              noScreenShareBox);
+-
+-        if (w->backend().isX11() || !w->popupHead())
+-            continue;
+-
+-        const auto     GEOM            = w->backend().geometry().box;
+-        const Vector2D popupBaseOffset = REALPOS - GEOM.pos();
+-
+-        w->popupHead()->breadthfirst(hidePopups(popupBaseOffset), nullptr);
+-    }
++    // Private content was excluded from the mirror attachment while rendering.
+ 
+     if (m_overlayCursor) {
+         CRegion  fakeDamage = {0, 0, m_bufferSize.x, m_bufferSize.y};
+diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
+--- a/src/output/Monitor.cpp
++++ b/src/output/Monitor.cpp
+@@ -2660,6 +2660,9 @@
+ }
+ 
+ bool CMonitor::needsUnmodifiedCopy() {
++    if (m_screenShareHiddenPresent)
++        return true;
++
+     static const auto PKEEP = CConfigValue<Hyprlang::INT>("render:keep_unmodified_copy");
+     if (*PKEEP == 1)
+         return true;
+diff --git a/src/output/Monitor.hpp b/src/output/Monitor.hpp
+--- a/src/output/Monitor.hpp
++++ b/src/output/Monitor.hpp
+@@ -374,6 +374,10 @@
+         bool                                m_blurFBDirty        = true;
+         bool                                m_blurFBShouldRender = false;
+ 
++        // true if a no_screen_share window / layer exists while this monitor is being captured.
++        // forces the MRT mirror so that those can be left out of the mirror texture. Updated in begin()
++        bool m_screenShareHiddenPresent = false;
++
+         // For the list lookup
+ 
+         bool operator==(const CMonitor& rhs) {
+diff --git a/src/render/OpenGL.cpp b/src/render/OpenGL.cpp
+--- a/src/render/OpenGL.cpp
++++ b/src/render/OpenGL.cpp
+@@ -22,6 +22,10 @@
+ #include "../pointer/PointerManager.hpp"
+ #include "../desktop/view/LayerSurface.hpp"
+ #include "../desktop/state/FocusState.hpp"
++#include "../desktop/state/WindowState.hpp"
++#include "../desktop/state/LayerState.hpp"
++#include "../desktop/state/FadingOutState.hpp"
++#include "../desktop/view/window/Window.hpp"
+ #include "../protocols/LayerShell.hpp"
+ #include "../protocols/core/Compositor.hpp"
+ #include "../protocols/ColorManagement.hpp"
+@@ -776,6 +780,14 @@
+     ctx.m_data.mainFB = ctx.m_data.currentFB;
+     ctx.m_data.outFB  = fb ? fb : ctx.m_currentRenderbuffer->getFB();
+ 
++    // Keep private content out of the MRT capture attachment.
++    if (!ctx.m_gl.fakeFrame && !ctx.readOnlyEffects()) {
++        pMonitor->m_screenShareHiddenPresent = pMonitor->needsACopyFB() &&
++            (std::ranges::any_of(Desktop::windowState()->windows(), [](const auto& w) { return w->m_ruleApplicator->noScreenShare().valueOrDefault(); }) ||
++             std::ranges::any_of(Desktop::layerState()->layers(), [](const auto& l) { return l->m_ruleApplicator->noScreenShare().valueOrDefault(); }) ||
++             std::ranges::any_of(Desktop::fadingOutState()->fadeouts(), [](const auto& f) { return f && f->source().noScreenShare; }));
++    }
++
+     if (ctx.readOnlyEffects()) {
+         // Borrowed scratch must not write through an output's MRT attachment.
+         ctx.m_data.mainFB->disableMirror();
+@@ -1919,6 +1931,8 @@
+                           }); // discard opaque and alpha < discardOpacity
+ 
+             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++            if (ctx.m_data.mirrorMasked)
++                glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+ 
+             glStencilFunc(GL_EQUAL, 1, 0xFF);
+             glStencilMask(0x00);
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -584,7 +584,7 @@
+ }
+ 
+ void IHyprRenderer::addPassElement(CRenderContext& ctx, UP<IPassElement>&& element) {
+-    currentPass(ctx).add(std::move(element));
++    currentPass(ctx).add(std::move(element), ctx.m_data.hideFromMirror);
+ }
+ 
+ CRenderPass& IHyprRenderer::currentPass(CRenderContext& ctx) {
+@@ -624,6 +624,10 @@
+ 
+     if (!pWindow->mapped())
+         return;
++
++    CScopeGuard hideFromMirrorGuard([&ctx, PREV = ctx.m_data.hideFromMirror] { ctx.m_data.hideFromMirror = PREV; });
++    if (pWindow->m_ruleApplicator->noScreenShare().valueOrDefault())
++        ctx.m_data.hideFromMirror = true;
+ 
+     TRACY_GPU_ZONE("RenderWindow");
+ 
+@@ -1027,6 +1031,10 @@
+     if ((pLayer->m_ruleApplicator->aboveLock().valueOrDefault() && !lockscreen && g_pSessionLockManager->isSessionLocked()) ||
+         (lockscreen && !pLayer->m_ruleApplicator->aboveLock().valueOrDefault()))
+         return;
++
++    CScopeGuard hideFromMirrorGuard([&ctx, PREV = ctx.m_data.hideFromMirror] { ctx.m_data.hideFromMirror = PREV; });
++    if (pLayer->m_ruleApplicator->noScreenShare().valueOrDefault())
++        ctx.m_data.hideFromMirror = true;
+ 
+     static auto PDIMAROUND = CConfigValue<Config::FLOAT>("decoration:dim_around");
+ 
+@@ -3614,7 +3622,11 @@
+         if (!FB || !FB->getTexture())
+             continue;
+ 
+-        const auto EFFECTS = fadeout->effects();
++        const auto  EFFECTS = fadeout->effects();
++
++        CScopeGuard hideFromMirrorGuard([&ctx, PREV = ctx.m_data.hideFromMirror] { ctx.m_data.hideFromMirror = PREV; });
++        if (fadeout->source().noScreenShare)
++            ctx.m_data.hideFromMirror = true;
+ 
+         if (EFFECTS.dimAroundAlpha > 0.F) {
+             CRectPassElement::SRectData data;
+diff --git a/src/render/decorations/CHyprBorderDecoration.cpp b/src/render/decorations/CHyprBorderDecoration.cpp
+--- a/src/render/decorations/CHyprBorderDecoration.cpp
++++ b/src/render/decorations/CHyprBorderDecoration.cpp
+@@ -184,7 +184,7 @@
+     auto* const GROUPINACTIVELOCKEDCOL = sc<Config::CGradientValueData*>(PGROUPINACTIVELOCKEDCOL.ptr());
+ 
+     const bool GROUPLOCKED = PWINDOW->grouping().group() ? PWINDOW->grouping().group()->locked() || Desktop::windowState()->groupsLocked() : Desktop::windowState()->groupsLocked();
+-    if (PWINDOW == Desktop::focusState()->window()) {
++    if (PWINDOW == Desktop::focusState()->visualWindow()) {
+         const auto* const ACTIVECOLOR = !PWINDOW->grouping().group() ? (!(PWINDOW->grouping().rules() & Desktop::View::GROUP_DENY) ? ACTIVECOL : NOGROUPACTIVECOL) :
+                                                                        (GROUPLOCKED ? GROUPACTIVELOCKEDCOL : GROUPACTIVECOL);
+         m_gradient.setTarget(PWINDOW->m_ruleApplicator->activeBorderColor().valueOr(*ACTIVECOLOR));
+diff --git a/src/render/decorations/CHyprDropShadowDecoration.cpp b/src/render/decorations/CHyprDropShadowDecoration.cpp
+--- a/src/render/decorations/CHyprDropShadowDecoration.cpp
++++ b/src/render/decorations/CHyprDropShadowDecoration.cpp
+@@ -62,7 +62,7 @@
+ 
+     auto* const SHADOWCOL         = sc<Config::CGradientValueData*>(PSHADOWCOL.ptr());
+     auto* const SHADOWCOLINACTIVE = sc<Config::CGradientValueData*>(PSHADOWCOLINACTIVE.ptr());
+-    if (PWINDOW == Desktop::focusState()->window()) {
++    if (PWINDOW == Desktop::focusState()->visualWindow()) {
+         m_gradient.setTarget(*SHADOWCOL);
+         return;
+     }
+diff --git a/src/render/decorations/CHyprGroupBarDecoration.cpp b/src/render/decorations/CHyprGroupBarDecoration.cpp
+--- a/src/render/decorations/CHyprGroupBarDecoration.cpp
++++ b/src/render/decorations/CHyprGroupBarDecoration.cpp
+@@ -169,7 +169,7 @@
+         const auto* const PCOLACTIVE   = GROUPLOCKED ? GROUPCOLACTIVELOCKED : GROUPCOLACTIVE;
+         const auto* const PCOLINACTIVE = GROUPLOCKED ? GROUPCOLINACTIVELOCKED : GROUPCOLINACTIVE;
+ 
+-        CHyprColor        color = m_dwGroupMembers[WINDOWINDEX].lock() == Desktop::focusState()->window() ? PCOLACTIVE->m_colors[0] : PCOLINACTIVE->m_colors[0];
++        CHyprColor        color = m_dwGroupMembers[WINDOWINDEX].lock() == Desktop::focusState()->visualWindow() ? PCOLACTIVE->m_colors[0] : PCOLINACTIVE->m_colors[0];
+         color.a *= a;
+ 
+         if (!rect.empty()) {
+@@ -205,8 +205,8 @@
+ 
+         if (!rect.empty()) {
+             if (*PGRADIENTS) {
+-                const auto GRADIENTTEX = (m_dwGroupMembers[WINDOWINDEX] == Desktop::focusState()->window() ? (GROUPLOCKED ? m_tGradientLockedActive : m_tGradientActive) :
+-                                                                                                             (GROUPLOCKED ? m_tGradientLockedInactive : m_tGradientInactive));
++                const auto GRADIENTTEX = (m_dwGroupMembers[WINDOWINDEX] == Desktop::focusState()->visualWindow() ? (GROUPLOCKED ? m_tGradientLockedActive : m_tGradientActive) :
++                                                                                                                   (GROUPLOCKED ? m_tGradientLockedInactive : m_tGradientInactive));
+                 if (GRADIENTTEX && GRADIENTTEX->ok()) {
+                     CTexPassElement::SRenderData data;
+                     data.tex                   = GRADIENTTEX;
+@@ -247,7 +247,7 @@
+                             .get();
+ 
+                 SP<ITexture> titleTex;
+-                if (m_dwGroupMembers[WINDOWINDEX] == Desktop::focusState()->window())
++                if (m_dwGroupMembers[WINDOWINDEX] == Desktop::focusState()->visualWindow())
+                     titleTex = GROUPLOCKED ? pTitleTex->m_texLockedActive : pTitleTex->m_texActive;
+                 else
+                     titleTex = GROUPLOCKED ? pTitleTex->m_texLockedInactive : pTitleTex->m_texInactive;
+diff --git a/src/render/decorations/CHyprInnerGlowDecoration.cpp b/src/render/decorations/CHyprInnerGlowDecoration.cpp
+--- a/src/render/decorations/CHyprInnerGlowDecoration.cpp
++++ b/src/render/decorations/CHyprInnerGlowDecoration.cpp
+@@ -58,7 +58,7 @@
+ 
+     auto* const GLOWCOL         = sc<Config::CGradientValueData*>(PGLOWCOL.ptr());
+     auto* const GLOWCOLINACTIVE = sc<Config::CGradientValueData*>(PGLOWCOLINACTIVE.ptr());
+-    if (PWINDOW == Desktop::focusState()->window()) {
++    if (PWINDOW == Desktop::focusState()->visualWindow()) {
+         m_gradient.setTarget(*GLOWCOL);
+         return;
+     }
+diff --git a/src/render/gl/GLElementRenderer.cpp b/src/render/gl/GLElementRenderer.cpp
+--- a/src/render/gl/GLElementRenderer.cpp
++++ b/src/render/gl/GLElementRenderer.cpp
+@@ -26,15 +26,20 @@
+     TRACY_GPU_ZONE("RenderClear");
+     const std::array<GLfloat, 4> c = {sc<GLfloat>(color.r), sc<GLfloat>(color.g), sc<GLfloat>(color.b), sc<GLfloat>(color.a)};
+ 
++    const bool                   HAS_MIRROR = ctx.m_data.currentFB && ctx.m_data.currentFB->getMirrorTexture();
+     if (!ctx.m_data.damage.empty()) {
+-        ctx.m_data.damage.forEachRect([&ctx, &c](const auto& RECT) {
++        ctx.m_data.damage.forEachRect([&ctx, &c, HAS_MIRROR](const auto& RECT) {
+             g_pHyprOpenGL->scissor(ctx, &RECT, ctx.m_data.transformDamage);
+             glClearBufferfv(GL_COLOR, 0, c.data());
++            if (HAS_MIRROR)
++                glClearBufferfv(GL_COLOR, 1, c.data());
+         });
+-
+         g_pHyprOpenGL->disableScissor();
+-    } else
++    } else {
+         glClearBufferfv(GL_COLOR, 0, c.data());
++        if (HAS_MIRROR)
++            glClearBufferfv(GL_COLOR, 1, c.data());
++    }
+ };
+ 
+ void CGLElementRenderer::draw(CRenderContext& ctx, WP<CFramebufferElement> element, const CRegion& damage) {
+diff --git a/src/render/pass/Pass.cpp b/src/render/pass/Pass.cpp
+--- a/src/render/pass/Pass.cpp
++++ b/src/render/pass/Pass.cpp
+@@ -34,8 +34,8 @@
+     return std::ranges::any_of(m_passElements, [&ctx](const auto& el) { return el.element->needsPrecomputeBlur(ctx); });
+ }
+ 
+-void CRenderPass::add(UP<IPassElement>&& el) {
+-    m_passElements.emplace_back(SPassElementData{.element = std::move(el)});
++void CRenderPass::add(UP<IPassElement>&& el, bool hideFromMirror) {
++    m_passElements.emplace_back(SPassElementData{.element = std::move(el), .hideFromMirror = hideFromMirror});
+ }
+ 
+ void CRenderPass::simplify(CRenderContext& ctx, bool willBlur, const CRegion& liveBlurRegion) {
+@@ -68,7 +68,7 @@
+ 
+         el.elementDamage = newDamage;
+ 
+-        auto opaque = el.element->opaqueRegion(ctx);
++        auto opaque = el.hideFromMirror && mirrorMaskAvailable(ctx) ? CRegion{} : el.element->opaqueRegion(ctx);
+ 
+         if (!opaque.empty()) {
+             // scale and rounding is very particular so we have to use CBoxes scale and round functions
+@@ -110,6 +110,11 @@
+     }
+ }
+ 
++bool CRenderPass::mirrorMaskAvailable(CRenderContext& ctx) {
++    const auto& RD = ctx.m_data;
++    return RD.pMonitor && RD.pMonitor->m_screenShareHiddenPresent && RD.mainFB && RD.mainFB->getMirrorTexture();
++}
++
+ void CRenderPass::clear() {
+     m_passElements.clear();
+     m_damage.clear();
+@@ -250,8 +255,19 @@
+             continue;
+         }
+ 
++        const bool PREVIOUS_MASK = ctx.m_data.mirrorMasked;
++        const bool MASK_MIRROR   = el.hideFromMirror && mirrorMaskAvailable(ctx);
++        if (MASK_MIRROR) {
++            ctx.m_data.mirrorMasked = true;
++            glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
++        }
+         ctx.m_data.damage = el.elementDamage;
+         g_pHyprRenderer->draw(ctx, el.element, el.elementDamage);
++        if (MASK_MIRROR) {
++            const auto ENABLE = PREVIOUS_MASK ? GL_FALSE : GL_TRUE;
++            glColorMaski(1, ENABLE, ENABLE, ENABLE, ENABLE);
++            ctx.m_data.mirrorMasked = PREVIOUS_MASK;
++        }
+ 
+         if (!providerIsAnimated || (!el.element->needsLiveBlurCached && !el.element->needsPrecomputeBlurCached))
+             continue;
+diff --git a/src/render/pass/Pass.hpp b/src/render/pass/Pass.hpp
+--- a/src/render/pass/Pass.hpp
++++ b/src/render/pass/Pass.hpp
+@@ -15,7 +15,7 @@
+         bool    needsLiveBlur(CRenderContext& ctx);
+         bool    needsPrecomputeBlur(CRenderContext& ctx);
+ 
+-        void    add(UP<IPassElement>&& elem);
++        void    add(UP<IPassElement>&& elem, bool hideFromMirror = false);
+         void    clear();
+         void    removeAllOfType(const std::string& type);
+ 
+@@ -30,11 +30,13 @@
+             CRegion          elementDamage;
+             UP<IPassElement> element;
+             bool             discard = false;
++            bool             hideFromMirror = false;
+         };
+ 
+         std::vector<SPassElementData> m_passElements;
+ 
+         void                          simplify(CRenderContext& ctx, bool willBlur, const CRegion& liveBlurRegion);
++        bool                          mirrorMaskAvailable(CRenderContext& ctx);
+         void                          planBackdropScopes(CRenderContext& ctx);
+         void                          renderDebugData(CRenderContext& ctx);
+ 
+diff --git a/src/render/types.hpp b/src/render/types.hpp
+--- a/src/render/types.hpp
++++ b/src/render/types.hpp
+@@ -117,6 +117,8 @@
+ 
+         bool                   transformDamage            = true;
+         bool                   noSimplify                 = false;
++        bool                   hideFromMirror             = false;
++        bool                   mirrorMasked               = false;
+         bool                   renderingTransformedSource = false;
+     };
+ 
+diff --git a/tests/render/CapturePrivacy.cpp b/tests/render/CapturePrivacy.cpp
+--- a/tests/render/CapturePrivacy.cpp
++++ b/tests/render/CapturePrivacy.cpp
+@@ -41,3 +41,21 @@
+     EXPECT_FALSE(ctx.m_renderingCapture);
+     EXPECT_TRUE(ctx.shouldRenderContent(true));
+ }
++
++TEST(CapturePrivacy, MirrorExclusionRestoresNestedStateAndResetsBetweenFrames) {
++    CRenderContext ctx;
++    ASSERT_TRUE(ctx.begin());
++    ctx.m_data.hideFromMirror = true;
++    ctx.m_data.mirrorMasked   = true;
++    {
++        auto scope                = ctx.saveDrawState();
++        ctx.m_data.hideFromMirror = false;
++        ctx.m_data.mirrorMasked   = false;
++    }
++    EXPECT_TRUE(ctx.m_data.hideFromMirror);
++    EXPECT_TRUE(ctx.m_data.mirrorMasked);
++    ctx.reset();
++    ASSERT_TRUE(ctx.begin());
++    EXPECT_FALSE(ctx.m_data.hideFromMirror);
++    EXPECT_FALSE(ctx.m_data.mirrorMasked);
++}
