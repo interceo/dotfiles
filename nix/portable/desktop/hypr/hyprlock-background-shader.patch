@@ -1,0 +1,330 @@
+--- a/src/config/ConfigManager.cpp
++++ b/src/config/ConfigManager.cpp
+@@ -261,6 +261,8 @@
+     m_config.addSpecialCategory("background", Hyprlang::SSpecialCategoryOptions{.key = nullptr, .anonymousKeyBased = true});
+     m_config.addSpecialConfigValue("background", "monitor", Hyprlang::STRING{""});
+     m_config.addSpecialConfigValue("background", "path", Hyprlang::STRING{""});
++    m_config.addSpecialConfigValue("background", "shader_path", Hyprlang::STRING{""});
++    m_config.addSpecialConfigValue("background", "shader_fps", Hyprlang::INT{10});
+     m_config.addSpecialConfigValue("background", "color", Hyprlang::INT{0xFF111111});
+     m_config.addSpecialConfigValue("background", "blur_size", Hyprlang::INT{8});
+     m_config.addSpecialConfigValue("background", "blur_passes", Hyprlang::INT{0});
+@@ -421,6 +423,8 @@
+             .monitor = std::any_cast<Hyprlang::STRING>(m_config.getSpecialConfigValue("background", "monitor", k.c_str())),
+             .values = {
+                 {"path", m_config.getSpecialConfigValue("background", "path", k.c_str())},
++                {"shader_path", m_config.getSpecialConfigValue("background", "shader_path", k.c_str())},
++                {"shader_fps", m_config.getSpecialConfigValue("background", "shader_fps", k.c_str())},
+                 {"color", m_config.getSpecialConfigValue("background", "color", k.c_str())},
+                 {"blur_size", m_config.getSpecialConfigValue("background", "blur_size", k.c_str())},
+                 {"blur_passes", m_config.getSpecialConfigValue("background", "blur_passes", k.c_str())},
+--- a/src/renderer/widgets/Background.hpp
++++ b/src/renderer/widgets/Background.hpp
+@@ -16,6 +16,7 @@
+ 
+ struct SPreloadedAsset;
+ class COutput;
++class CBackgroundShader;
+ 
+ #ifdef HYPRLOCK_WITH_MPV
+ class CMpvVideo;
+@@ -59,6 +60,14 @@
+   private:
+     AWP<CBackground> m_self;
+ 
++    bool                         drawShader(const SRenderData& data);
++    std::string                  shaderPath;
++    int                          shaderFps = 10;
++    UP<CBackgroundShader>        shader;
++    ASP<CTimer>                  shaderTimer;
++    bool                         shaderDirty = true;
++    std::chrono::steady_clock::time_point shaderStart;
++
+     // if needed
+     UP<CFramebuffer>                blurredFB;
+     UP<CFramebuffer>                pendingBlurredFB;
+--- a/src/renderer/widgets/Background.cpp
++++ b/src/renderer/widgets/Background.cpp
+@@ -1,6 +1,7 @@
+ #include "Background.hpp"
+ #include "../Renderer.hpp"
+ #include "../AsyncResourceManager.hpp"
++#include "../BackgroundShader.hpp"
+ #include "../Framebuffer.hpp"
+ #include "../../core/hyprlock.hpp"
+ #include "../../helpers/Log.hpp"
+@@ -74,6 +75,8 @@
+         brightness        = std::any_cast<Hyprlang::FLOAT>(props.at("brightness"));
+         contrast          = std::any_cast<Hyprlang::FLOAT>(props.at("contrast"));
+         path              = std::any_cast<Hyprlang::STRING>(props.at("path"));
++        shaderPath        = std::any_cast<Hyprlang::STRING>(props.at("shader_path"));
++        shaderFps         = std::clamp<Hyprlang::INT>(std::any_cast<Hyprlang::INT>(props.at("shader_fps")), 0, 30);
+         reloadCommand     = std::any_cast<Hyprlang::STRING>(props.at("reload_cmd"));
+         reloadTime        = std::any_cast<Hyprlang::INT>(props.at("reload_time"));
+ 
+@@ -100,6 +103,9 @@
+     if (!reloadCommand.empty() && path.empty())
+         path = runAndGetPath(reloadCommand);
+ 
++    if (!shaderPath.empty() && isVideoPath(path))
++        path.clear(); // Keep the shader's fallback free of a video decoder.
++
+     const bool PATH_IS_VIDEO = !isScreenshot && !path.empty() && isVideoPath(path);
+ 
+     if (isScreenshot) {
+@@ -150,6 +156,14 @@
+         reloadTimer.reset();
+     }
+ 
++    if (shaderTimer) {
++        shaderTimer->cancel();
++        shaderTimer.reset();
++    }
++    shader.reset();
++    shaderPath.clear();
++    shaderDirty = true;
++
+ #ifdef HYPRLOCK_WITH_MPV
+     if (batteryTimer) {
+         batteryTimer->cancel();
+@@ -285,7 +299,48 @@
+     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+ }
+ 
++bool CBackground::drawShader(const SRenderData& data) {
++    if (!shader) {
++        shader = makeUnique<CBackgroundShader>();
++        if (!shader->load(absolutePath(shaderPath, ""))) {
++            Log::logger->log(Log::ERR, "Cannot load background shader '{}', using the static fallback", shaderPath);
++            shader.reset();
++            shaderPath.clear();
++            return false;
++        }
++        shaderStart = std::chrono::steady_clock::now();
++    }
++
++    if (shaderDirty) {
++        const float seconds = shaderFps > 0 ? std::chrono::duration<float>(std::chrono::steady_clock::now() - shaderStart).count() : 0.f;
++        if (!shader->render(viewport, seconds)) {
++            Log::logger->log(Log::ERR, "Cannot render background shader '{}', using the static fallback", shaderPath);
++            shader.reset();
++            shaderPath.clear();
++            return false;
++        }
++        shaderDirty = false;
++    }
++
++    g_pRenderer->renderTexture({0, 0, viewport.x, viewport.y}, shader->texture(), data.opacity);
++    if (shaderFps > 0 && shader->animated() && !shaderTimer) {
++        shaderTimer = g_pHyprlock->addTimer(std::chrono::nanoseconds(1'000'000'000 / shaderFps), [REF = m_self](auto, auto) {
++            if (auto bg = REF.lock(); bg) {
++                bg->shaderTimer.reset();
++                if (!g_pHyprlock->isTerminating()) {
++                    bg->shaderDirty = true;
++                    g_pHyprlock->renderOutput(bg->outputPort);
++                }
++            }
++        }, nullptr);
++    }
++    return true;
++}
++
+ bool CBackground::draw(const SRenderData& data) {
++    if (!shaderPath.empty() && drawShader(data))
++        return false;
++
+ #ifdef HYPRLOCK_WITH_MPV
+     if (m_video)
+         return drawVideo(data);
+--- /dev/null
++++ b/src/renderer/BackgroundShader.hpp
+@@ -0,0 +1,21 @@
++#pragma once
++
++#include "Texture.hpp"
++#include <filesystem>
++
++class CBackgroundShader {
++  public:
++    ~CBackgroundShader();
++
++    bool            load(const std::filesystem::path& path);
++    bool            animated() const;
++    bool            render(Vector2D viewport, float seconds);
++    const CTexture& texture() const;
++
++  private:
++    GLuint   m_program = 0;
++    GLuint   m_framebuffer = 0;
++    GLint    m_timeUniform = -1;
++    GLint    m_viewportUniform = -1;
++    CTexture m_texture;
++};
+--- /dev/null
++++ b/src/renderer/BackgroundShader.cpp
+@@ -0,0 +1,165 @@
++#include "BackgroundShader.hpp"
++#include "../helpers/Log.hpp"
++
++#include <algorithm>
++#include <array>
++#include <fstream>
++#include <string>
++
++namespace {
++    constexpr auto VERTEX = R"(#version 300 es
++out vec2 uv;
++void main() {
++    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
++    uv = vec2(p.x, 1.0 - p.y);
++    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
++}
++)";
++    constexpr auto FRAGMENT_HEADER = R"(#version 300 es
++precision mediump float;
++in vec2 uv;
++out vec4 color;
++uniform highp float seconds;
++uniform vec2 viewport;
++)";
++    constexpr auto FRAGMENT_MAIN = R"(
++void main() {
++    vec4 bg = clamp(background(uv, seconds, viewport), 0.0, 1.0);
++    color = vec4(bg.rgb * bg.a, bg.a);
++}
++)";
++
++    GLuint compile(GLenum type, const char* source) {
++        const GLuint shader = glCreateShader(type);
++        if (!shader)
++            return 0;
++
++        glShaderSource(shader, 1, &source, nullptr);
++        glCompileShader(shader);
++        GLint compiled = GL_FALSE;
++        glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
++        if (compiled == GL_TRUE)
++            return shader;
++
++        std::array<GLchar, 1024> log{};
++        glGetShaderInfoLog(shader, log.size(), nullptr, log.data());
++        Log::logger->log(Log::ERR, "Background shader compilation failed: {}", log.data());
++        glDeleteShader(shader);
++        return 0;
++    }
++}
++
++CBackgroundShader::~CBackgroundShader() {
++    if (m_program)
++        glDeleteProgram(m_program);
++    if (m_framebuffer)
++        glDeleteFramebuffers(1, &m_framebuffer);
++}
++
++bool CBackgroundShader::load(const std::filesystem::path& path) {
++    std::error_code ec;
++    if (!std::filesystem::is_regular_file(path, ec))
++        return false;
++
++    std::ifstream source(path, std::ios::binary);
++    std::array<char, 64 * 1024 + 1> body{};
++    source.read(body.data(), body.size());
++    const auto length = source.gcount();
++    if (!source.eof() || length == 0 || length == body.size() || std::find(body.begin(), body.begin() + length, '\0') != body.begin() + length)
++        return false;
++
++    const std::string fragment = std::string(FRAGMENT_HEADER) + std::string(body.data(), length) + FRAGMENT_MAIN;
++    const GLuint vert = compile(GL_VERTEX_SHADER, VERTEX);
++    if (!vert)
++        return false;
++    const GLuint frag = compile(GL_FRAGMENT_SHADER, fragment.c_str());
++    if (!frag) {
++        glDeleteShader(vert);
++        return false;
++    }
++
++    m_program = glCreateProgram();
++    if (m_program) {
++        glAttachShader(m_program, vert);
++        glAttachShader(m_program, frag);
++        glLinkProgram(m_program);
++    }
++    glDeleteShader(vert);
++    glDeleteShader(frag);
++
++    GLint linked = GL_FALSE;
++    if (m_program)
++        glGetProgramiv(m_program, GL_LINK_STATUS, &linked);
++    if (linked != GL_TRUE)
++        return false;
++
++    m_timeUniform = glGetUniformLocation(m_program, "seconds");
++    m_viewportUniform = glGetUniformLocation(m_program, "viewport");
++    return true;
++}
++
++bool CBackgroundShader::animated() const {
++    return m_timeUniform >= 0;
++}
++
++bool CBackgroundShader::render(Vector2D viewport, float seconds) {
++    // One sixteenth of the output pixels. The upscaled texture is reused by UI-only frames.
++    const int width = std::max(1, static_cast<int>(viewport.x) / 4);
++    const int height = std::max(1, static_cast<int>(viewport.y) / 4);
++    GLint previousFramebuffer = 0;
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousFramebuffer);
++
++    if (!m_framebuffer || m_texture.m_vSize != Vector2D(width, height)) {
++        GLint previousTexture = 0;
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
++        m_texture.allocate();
++        glBindTexture(GL_TEXTURE_2D, m_texture.m_iTexID);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glBindTexture(GL_TEXTURE_2D, previousTexture);
++
++        if (!m_framebuffer)
++            glGenFramebuffers(1, &m_framebuffer);
++        if (!m_framebuffer || !m_texture.m_iTexID)
++            return false;
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_framebuffer);
++        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_texture.m_iTexID, 0);
++        if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousFramebuffer);
++            return false;
++        }
++        m_texture.m_vSize = {width, height};
++    } else
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_framebuffer);
++
++    GLint previousViewport[4]{};
++    GLint previousProgram = 0;
++    glGetIntegerv(GL_VIEWPORT, previousViewport);
++    glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
++    const bool blend = glIsEnabled(GL_BLEND);
++    const bool scissor = glIsEnabled(GL_SCISSOR_TEST);
++    glDisable(GL_BLEND);
++    glDisable(GL_SCISSOR_TEST);
++    glViewport(0, 0, width, height);
++    glClearBufferfv(GL_COLOR, 0, std::array<GLfloat, 4>{}.data());
++    glUseProgram(m_program);
++    glUniform1f(m_timeUniform, seconds);
++    glUniform2f(m_viewportUniform, viewport.x, viewport.y);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++
++    glUseProgram(previousProgram);
++    glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousFramebuffer);
++    if (blend)
++        glEnable(GL_BLEND);
++    if (scissor)
++        glEnable(GL_SCISSOR_TEST);
++    return true;
++}
++
++const CTexture& CBackgroundShader::texture() const {
++    return m_texture;
++}

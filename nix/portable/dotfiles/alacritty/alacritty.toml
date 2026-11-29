@@ -1,0 +1,11 @@
+[font]
+size = 10
+
+[scrolling]
+history = 50000
+
+[window]
+opacity = 0.8
+
+[cursor]
+style = "Beam"

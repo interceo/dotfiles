@@ -46,6 +46,7 @@
   nixpkgs.config.allowUnfree = true;
   hardware.graphics.enable = true;
   services.xserver.videoDrivers = [ "nvidia" ];
+  services.gnome.gnome-keyring.enable = true;
 
   hardware.nvidia = {
     modesetting.enable = true;
@@ -209,15 +210,8 @@
     remotePlay.openFirewall = true;
   };
   
-  programs.hyprland = {
-    enable = true;
-    xwayland.enable = true;
-    package = pkgs.hyprland.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [ 
-        ./hyprland-noscreenshare.patch ./hyprland-scratch.patch
-       ];
-    });
-  };
+  programs.hyprland.xwayland.enable = true;
+  services.displayManager.ly.enable = true;
 
   programs.throne = {
     enable = true;
@@ -233,14 +227,11 @@
     ];
   };
 
-  # Create /etc/smb-credentials separately (root:root, mode 0600).
-  # Credentials must stay outside this repository and the Nix store.
-
   fileSystems."/mnt/raid1" = {
     device = "//192.168.0.15/raid1";
     fsType = "cifs";
     options = [
-      "credentials=/etc/smb-credentials"
+      "credentials=/var/lib/nixos-secrets/smb-credentials"
       "uid=1000"
       "gid=100"
       "iocharset=utf8"
@@ -299,7 +290,6 @@
     meson
     unzip
     wlopm
-    ly
     ntfs3g
     cifs-utils
     wine
@@ -321,7 +311,6 @@
     shadps4
     # pavucontrol
     easyeffects
-    dunst
     zsh
     direnv
     git

@@ -11,6 +11,10 @@
 !.config/kitty/themes/*
 !.config/fastfetch
 !.config/fastfetch/*
+!.config/herdr/
+!.config/herdr/config.toml
+!.config/herdr/scripts/
+!.config/herdr/scripts/go-or-create.py
 !.config/htop
 !.config/htop/*
 !.config/hypr
@@ -61,6 +65,13 @@
 !.config/cwm/
 !.config/cwm/**
 !.config/mimeapps.list
+!.config/shitty/
+!.config/shitty/shitty.toml
+!.config/swaync/
+!.config/swaync/LICENSE.dracula
+!.config/swaync/style.css
+!.config/zsh/
+!.config/zsh/personal.zsh
 !.config/hypr/scripts/
 !.config/hypr/scripts/**
 

@@ -1,0 +1,831 @@
+hyprlock: native video backgrounds via libmpv (base: v0.9.7)
+
+Based on upstream PR https://github.com/hyprwm/hyprlock/pull/1032
+Feature commit: 679a180082237299eaa6e0d01e55e8f41dbc1c6b (dhia-gharsallaoui).
+Local changes: explicit CMake opt-in, GL state restoration, local-file checks,
+terminal error cleanup, decoded-frame tracking, timer-paced redraws (30 FPS default),
+cached blur, safe teardown, and first-frame-triggered video fade-in.
+Authentication and session-lock protocol are upstream.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -113,6 +113,16 @@
+ target_link_libraries(hyprlock PRIVATE ${PAM_LIB} rt Threads::Threads PkgConfig::deps
+                                        OpenGL::EGL OpenGL::GLES3)
+ 
++option(HYPRLOCK_WITH_MPV "Enable native video backgrounds with libmpv" OFF)
++if(HYPRLOCK_WITH_MPV)
++  pkg_check_modules(mpv REQUIRED IMPORTED_TARGET mpv>=2.0)
++  message(STATUS "libmpv found (${mpv_VERSION}) - video background support enabled")
++  target_link_libraries(hyprlock PRIVATE PkgConfig::mpv)
++  target_compile_definitions(hyprlock PRIVATE HYPRLOCK_WITH_MPV)
++else()
++  message(STATUS "libmpv not found - video background support disabled")
++endif()
++
+ # protocols
+ pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+ message(STATUS "Found wayland-protocols at ${WAYLAND_PROTOCOLS_DIR}")
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -7,6 +7,7 @@
+  - Fully GPU accelerated
+  - Multi-threaded resource acquisition
+  - Blurred screenshot as the background
++ - Native animated video backgrounds (mp4, mkv, webm, …) via libmpv (optional)
+  - Native fingerprint support (using libfprint's dbus interface)
+  - Some of Hyprland's eyecandy: gradient borders, blur, animations, shadows, etc.
+  - and more...
+@@ -35,6 +36,7 @@
+ - hyprlang
+ - hyprutils
+ - hyprwayland-scanner
++- libmpv (optional, enables native video backgrounds)
+ - mesa (required is libgbm, libdrm and the opengl runtime)
+ - pam
+ - pango
+diff --git a/assets/example.conf b/assets/example.conf
+--- a/assets/example.conf
++++ b/assets/example.conf
+@@ -37,6 +37,17 @@
+     monitor =
+     path = screenshot
+     blur_passes = 3
++
++    # Native video background (requires hyprlock built with libmpv).
++    # Point `path` at a video file and it plays, looping, as the background.
++    # blur_passes above applies to video too.
++    # path = ~/wallpapers/lock.mp4
++    # video_loop = true              # loop the video (default: true)
++    # video_mute = true              # keep it silent (default: true)
++    # video_hwdec = auto-safe        # hardware decode: auto-safe | auto | vaapi | nvdec | no (default: auto-safe)
++    # video_fps_cap = 30             # limit background redraws (1-240); 0 = follow display refresh; does not change source decode FPS
++    # video_pause_on_battery = false # pause playback while running on battery
++    # video_fade_time = 0.7          # fade in after the first decoded frame (seconds; default: 0)
+ }
+ 
+ input-field {
+diff --git a/src/config/ConfigManager.cpp b/src/config/ConfigManager.cpp
+--- a/src/config/ConfigManager.cpp
++++ b/src/config/ConfigManager.cpp
+@@ -273,6 +273,13 @@
+     m_config.addSpecialConfigValue("background", "reload_time", Hyprlang::INT{-1});
+     m_config.addSpecialConfigValue("background", "reload_cmd", Hyprlang::STRING{""});
+     m_config.addSpecialConfigValue("background", "crossfade_time", Hyprlang::FLOAT{-1.0});
++    // Native video background (requires hyprlock built with libmpv). Active when `path` points at a video file.
++    m_config.addSpecialConfigValue("background", "video_loop", Hyprlang::INT{1});
++    m_config.addSpecialConfigValue("background", "video_mute", Hyprlang::INT{1});
++    m_config.addSpecialConfigValue("background", "video_hwdec", Hyprlang::STRING{"auto-safe"});
++    m_config.addSpecialConfigValue("background", "video_fps_cap", Hyprlang::INT{30});
++    m_config.addSpecialConfigValue("background", "video_pause_on_battery", Hyprlang::INT{0});
++    m_config.addSpecialConfigValue("background", "video_fade_time", Hyprlang::FLOAT{0.0});
+ 
+     m_config.addSpecialCategory("shape", Hyprlang::SSpecialCategoryOptions{.key = nullptr, .anonymousKeyBased = true});
+     m_config.addSpecialConfigValue("shape", "monitor", Hyprlang::STRING{""});
+@@ -426,6 +433,12 @@
+                 {"reload_time", m_config.getSpecialConfigValue("background", "reload_time", k.c_str())},
+                 {"reload_cmd", m_config.getSpecialConfigValue("background", "reload_cmd", k.c_str())},
+                 {"crossfade_time", m_config.getSpecialConfigValue("background", "crossfade_time", k.c_str())},
++                {"video_loop", m_config.getSpecialConfigValue("background", "video_loop", k.c_str())},
++                {"video_mute", m_config.getSpecialConfigValue("background", "video_mute", k.c_str())},
++                {"video_hwdec", m_config.getSpecialConfigValue("background", "video_hwdec", k.c_str())},
++                {"video_fps_cap", m_config.getSpecialConfigValue("background", "video_fps_cap", k.c_str())},
++                {"video_pause_on_battery", m_config.getSpecialConfigValue("background", "video_pause_on_battery", k.c_str())},
++                {"video_fade_time", m_config.getSpecialConfigValue("background", "video_fade_time", k.c_str())},
+             }
+         });
+         // clang-format on
+diff --git a/src/renderer/MpvVideo.cpp b/src/renderer/MpvVideo.cpp
+--- /dev/null
++++ b/src/renderer/MpvVideo.cpp
+@@ -0,0 +1,332 @@
++#include "MpvVideo.hpp"
++
++#ifdef HYPRLOCK_WITH_MPV
++
++#include "../core/Egl.hpp"
++#include "../helpers/Log.hpp"
++
++#include <mpv/client.h>
++#include <mpv/render.h>
++#include <mpv/render_gl.h>
++
++#include <EGL/egl.h>
++#include <GLES3/gl32.h>
++#include <chrono>
++#include <algorithm>
++#include <filesystem>
++#include <array>
++
++// No first frame within this long after init => assume a dead/trackless file and stop spinning.
++static constexpr auto MPV_FIRST_FRAME_TIMEOUT = std::chrono::seconds(10);
++
++static void* getProcAddressMpv(void* ctx, const char* name) {
++    return reinterpret_cast<void*>(eglGetProcAddress(name));
++}
++
++// libmpv and framebuffer allocation can change GL state even before the first frame.
++// Restore the state needed by the remaining lock-screen widgets on every exit path.
++struct SVideoGLState {
++    GLint drawFB = 0, readFB = 0, viewport[4]{}, program = 0, activeTexture = 0, texture = 0;
++    GLint srcRGB = 0, dstRGB = 0, srcAlpha = 0, dstAlpha = 0, eqRGB = 0, eqAlpha = 0;
++    GLboolean colorMask[4]{};
++    static constexpr std::array<GLenum, 6> CAPS = {GL_BLEND, GL_DITHER, GL_SCISSOR_TEST, GL_STENCIL_TEST, GL_DEPTH_TEST, GL_CULL_FACE};
++    std::array<GLboolean, CAPS.size()> enabled{};
++
++    SVideoGLState() {
++        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFB);
++        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFB);
++        glGetIntegerv(GL_VIEWPORT, viewport);
++        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
++        glGetIntegerv(GL_ACTIVE_TEXTURE, &activeTexture);
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
++        glGetIntegerv(GL_BLEND_SRC_RGB, &srcRGB);
++        glGetIntegerv(GL_BLEND_DST_RGB, &dstRGB);
++        glGetIntegerv(GL_BLEND_SRC_ALPHA, &srcAlpha);
++        glGetIntegerv(GL_BLEND_DST_ALPHA, &dstAlpha);
++        glGetIntegerv(GL_BLEND_EQUATION_RGB, &eqRGB);
++        glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &eqAlpha);
++        glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
++        for (size_t i = 0; i < CAPS.size(); ++i)
++            enabled[i] = glIsEnabled(CAPS[i]);
++    }
++    ~SVideoGLState() {
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFB);
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, readFB);
++        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
++        glUseProgram(program);
++        glActiveTexture(activeTexture);
++        glBindTexture(GL_TEXTURE_2D, texture);
++        glBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
++        glBlendEquationSeparate(eqRGB, eqAlpha);
++        glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
++        for (size_t i = 0; i < CAPS.size(); ++i) {
++            if (enabled[i]) glEnable(CAPS[i]);
++            else glDisable(CAPS[i]);
++        }
++    }
++};
++
++CMpvVideo::CMpvVideo(const std::string& path, bool loop, bool mute, const std::string& hwdec) :
++    m_path(path), m_hwdec(hwdec.empty() ? "auto-safe" : hwdec), m_loop(loop), m_mute(mute) {
++    ;
++}
++
++CMpvVideo::~CMpvVideo() {
++    cleanup();
++}
++
++void CMpvVideo::onMpvRenderUpdate(void* ctx) {
++    // Foreign thread - must not call any mpv API. Just flag that a frame may be ready.
++    static_cast<CMpvVideo*>(ctx)->m_updateRequested.store(true, std::memory_order_relaxed);
++}
++
++bool CMpvVideo::ensureInitialized() {
++    if (m_initialized)
++        return !m_failed;
++
++    m_initialized = true;
++
++    std::error_code ec;
++    if (!std::filesystem::is_regular_file(m_path, ec)) {
++        Log::logger->log(Log::ERR, "[mpv] not a local regular video file: {}", m_path);
++        m_failed = true;
++        return false;
++    }
++
++    m_mpv = mpv_create();
++    if (!m_mpv) {
++        Log::logger->log(Log::ERR, "[mpv] mpv_create() failed - video background unavailable");
++        m_failed = true;
++        return false;
++    }
++
++    const auto* GLRENDERER = glGetString(GL_RENDERER);
++    Log::logger->log(Log::INFO, "[mpv] OpenGL renderer: {}", GLRENDERER ? reinterpret_cast<const char*>(GLRENDERER) : "unknown");
++
++    // Options must be set before mpv_initialize.
++    mpv_set_option_string(m_mpv, "vo", "libmpv"); // required for the render API
++    if (mpv_set_option_string(m_mpv, "hwdec", m_hwdec.c_str()) < 0)
++        Log::logger->log(Log::WARN, "[mpv] hwdec '{}' was rejected; falling back to software decoding", m_hwdec);
++    mpv_set_option_string(m_mpv, "loop-file", m_loop ? "inf" : "no");
++    mpv_set_option_string(m_mpv, "mute", m_mute ? "yes" : "no");
++    if (m_mute)
++        mpv_set_option_string(m_mpv, "audio", "no"); // don't even open an audio output
++
++    // Wallpaper-style cover-fit: fill the surface, cropping overflow instead of letterboxing.
++    mpv_set_option_string(m_mpv, "panscan", "1.0");
++    mpv_set_option_string(m_mpv, "keepaspect", "yes");
++
++    // Behave as an unattended, sandboxed player: no user config, no scripts, no input, no terminal.
++    mpv_set_option_string(m_mpv, "config", "no");
++    mpv_set_option_string(m_mpv, "terminal", "no");
++    mpv_set_option_string(m_mpv, "osc", "no");
++    mpv_set_option_string(m_mpv, "load-scripts", "no");
++    mpv_set_option_string(m_mpv, "access-references", "no");
++    mpv_set_option_string(m_mpv, "input-terminal", "no");
++    mpv_set_option_string(m_mpv, "ytdl", "no");
++    mpv_set_option_string(m_mpv, "input-default-bindings", "no");
++    mpv_set_option_string(m_mpv, "input-vo-keyboard", "no");
++
++    if (mpv_initialize(m_mpv) < 0) {
++        Log::logger->log(Log::ERR, "[mpv] mpv_initialize() failed - video background unavailable");
++        m_failed = true;
++        return false;
++    }
++
++    mpv_request_log_messages(m_mpv, "error");
++
++    mpv_opengl_init_params glInit{};
++    glInit.get_proc_address     = &getProcAddressMpv;
++    glInit.get_proc_address_ctx = nullptr;
++
++    mpv_render_param params[] = {
++        {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_OPENGL},
++        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
++        {MPV_RENDER_PARAM_INVALID, nullptr},
++    };
++
++    if (mpv_render_context_create(&m_glCtx, m_mpv, params) < 0) {
++        Log::logger->log(Log::ERR, "[mpv] mpv_render_context_create() failed - video background unavailable");
++        m_failed = true;
++        return false;
++    }
++
++    mpv_render_context_set_update_callback(m_glCtx, &onMpvRenderUpdate, this);
++
++    const char* cmd[] = {"loadfile", m_path.c_str(), nullptr};
++    if (mpv_command(m_mpv, cmd) < 0) {
++        Log::logger->log(Log::ERR, "[mpv] failed to load video file: {} - falling back to background color", m_path);
++        m_failed = true;
++        return false;
++    }
++
++    if (m_paused)
++        mpv_set_property_string(m_mpv, "pause", "yes");
++
++    m_initTime = std::chrono::steady_clock::now();
++    Log::logger->log(Log::INFO, "[mpv] video background initialized (hwdec={}, loop={}): {}", m_hwdec, m_loop, m_path);
++    return true;
++}
++
++void CMpvVideo::pumpEvents() {
++    if (!m_mpv)
++        return;
++
++    while (true) {
++        mpv_event* ev = mpv_wait_event(m_mpv, 0); // non-blocking
++        if (ev->event_id == MPV_EVENT_NONE)
++            break;
++
++        switch (ev->event_id) {
++            case MPV_EVENT_LOG_MESSAGE: {
++                const auto* msg = static_cast<mpv_event_log_message*>(ev->data);
++                Log::logger->log(Log::ERR, "[mpv] {}", msg->text); // text already ends with '\n'
++                break;
++            }
++            case MPV_EVENT_VIDEO_RECONFIG: {
++                int64_t width = 0, height = 0;
++                m_videoReady = mpv_get_property(m_mpv, "video-out-params/w", MPV_FORMAT_INT64, &width) >= 0 && width > 0 &&
++                    mpv_get_property(m_mpv, "video-out-params/h", MPV_FORMAT_INT64, &height) >= 0 && height > 0;
++                if (m_videoReady) {
++                    char* hwdec = mpv_get_property_string(m_mpv, "hwdec-current");
++                    Log::logger->log(Log::INFO, "[mpv] active decoder: {} ({}x{})", hwdec ? hwdec : "unknown", width, height);
++                    mpv_free(hwdec);
++                }
++                break;
++            }
++            case MPV_EVENT_END_FILE: {
++                const auto* ef = static_cast<mpv_event_end_file*>(ev->data);
++                if (ef->reason == MPV_END_FILE_REASON_ERROR) {
++                    Log::logger->log(Log::ERR, "[mpv] playback error for {}: {} - falling back to background color", m_path, mpv_error_string(ef->error));
++                    m_failed = true;
++                    return;
++                }
++                if (ef->reason == MPV_END_FILE_REASON_EOF) {
++                    // Only happens with video_loop=false: freeze on the last frame and let the loop idle.
++                    Log::logger->log(Log::INFO, "[mpv] reached end of {} (not looping) - holding last frame", m_path);
++                    m_ended = true;
++                    if (!m_hasFrame) {
++                        Log::logger->log(Log::ERR, "[mpv] file ended without a video frame: {}", m_path);
++                        m_failed = true;
++                    }
++                }
++                break;
++            }
++            case MPV_EVENT_SHUTDOWN:
++                Log::logger->log(Log::ERR, "[mpv] received shutdown event - stopping video background");
++                m_failed = true;
++                return;
++            default: break;
++        }
++    }
++}
++
++const CTexture* CMpvVideo::renderFrame(const Vector2D& size) {
++    if (m_failed)
++        return nullptr;
++    const SVideoGLState savedState;
++    if (!ensureInitialized()) {
++        cleanup();
++        return nullptr;
++    }
++
++    pumpEvents();
++    if (m_failed) {
++        cleanup();
++        return nullptr;
++    }
++    if (m_ended && m_hasFrame)
++        return lastFrame();
++
++    const int W = std::max(1, (int)size.x);
++    const int H = std::max(1, (int)size.y);
++
++    const bool RESIZED = !m_fb.isAllocated() || m_fb.m_vSize != Vector2D(W, H);
++    if (RESIZED) {
++        m_fb.alloc(W, H);
++        // CFramebuffer updates the attachment size only on its initial allocation.
++        m_fb.m_cTex.m_vSize = Vector2D(W, H);
++    }
++
++    // Always consume the callback flag, including when update() reports a new frame.
++    const bool REQUESTED = m_updateRequested.exchange(false, std::memory_order_relaxed);
++    const bool HASNEW = (mpv_render_context_update(m_glCtx) & MPV_RENDER_UPDATE_FRAME) || REQUESTED;
++
++    if (m_videoReady && (HASNEW || (RESIZED && m_hasFrame))) {
++        mpv_opengl_fbo fbo{};
++        fbo.fbo             = (int)m_fb.m_iFb;
++        fbo.w               = W;
++        fbo.h               = H;
++        fbo.internal_format = 0;
++
++        int flipY = 0;       // hyprlock composites textures with TRANSFORM_FLIPPED_180; leaving mpv's
++                             // native FBO orientation matches the image-asset convention (verified upright).
++        int blockForTime = 0; // don't let mpv block the main thread waiting for A/V target time - we pace off vsync.
++
++        mpv_render_param params[] = {
++            {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
++            {MPV_RENDER_PARAM_FLIP_Y, &flipY},
++            {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockForTime},
++            {MPV_RENDER_PARAM_INVALID, nullptr},
++        };
++        const int RENDERED = mpv_render_context_render(m_glCtx, params);
++
++        if (RENDERED < 0) {
++            Log::logger->log(Log::ERR, "[mpv] mpv_render_context_render failed: {}", mpv_error_string(RENDERED));
++            m_failed = true;
++            cleanup();
++            return nullptr;
++        }
++        if (HASNEW) {
++            m_hasFrame = true;
++            ++m_frameSerial;
++        }
++    }
++
++    // Watchdog: a file that opens but never produces a frame (no video track, wedged decoder) must not
++    // keep the lock surface spinning at refresh rate forever. Give up after a timeout and fall back to color.
++    if (!m_hasFrame && std::chrono::steady_clock::now() - m_initTime > MPV_FIRST_FRAME_TIMEOUT) {
++        Log::logger->log(Log::ERR, "[mpv] no video frame after {}s ({}); does it have a video track? Falling back to background color.",
++                         std::chrono::duration_cast<std::chrono::seconds>(MPV_FIRST_FRAME_TIMEOUT).count(), m_path);
++        m_failed = true;
++        cleanup();
++        return nullptr;
++    }
++
++    return m_hasFrame ? &m_fb.m_cTex : nullptr;
++}
++
++const CTexture* CMpvVideo::lastFrame() const {
++    return m_hasFrame ? &m_fb.m_cTex : nullptr;
++}
++
++void CMpvVideo::setPaused(bool paused) {
++    if (m_paused == paused)
++        return;
++
++    m_paused = paused;
++    if (m_mpv)
++        mpv_set_property_string(m_mpv, "pause", paused ? "yes" : "no");
++}
++
++void CMpvVideo::cleanup() {
++    // GL teardown must run with an EGL context current. Widgets are destroyed in
++    // g_pRenderer.reset(), after all lock surfaces (and their EGL surfaces) are gone but
++    // before g_pEGL.reset() - so bind the context surfacelessly before freeing GL objects.
++    if (g_pEGL && (m_glCtx || m_fb.isAllocated()) && eglGetCurrentContext() != g_pEGL->eglContext)
++        g_pEGL->makeCurrent(nullptr);
++
++    if (m_glCtx) {
++        mpv_render_context_set_update_callback(m_glCtx, nullptr, nullptr);
++        mpv_render_context_free(m_glCtx); // frees mpv's GL objects; blocks until callbacks settle
++        m_glCtx = nullptr;
++    }
++
++    if (m_mpv) {
++        mpv_terminate_destroy(m_mpv);
++        m_mpv = nullptr;
++    }
++    m_fb.destroyBuffer(); // release while the EGL context is current, not during a later member teardown.
++}
++
++#endif // HYPRLOCK_WITH_MPV
+diff --git a/src/renderer/MpvVideo.hpp b/src/renderer/MpvVideo.hpp
+--- /dev/null
++++ b/src/renderer/MpvVideo.hpp
+@@ -0,0 +1,72 @@
++#pragma once
++
++#include "../defines.hpp"
++#include "Framebuffer.hpp"
++
++#include <string>
++#include <atomic>
++#include <chrono>
++
++struct mpv_handle;
++struct mpv_render_context;
++
++// Decodes a video file with libmpv and renders the current frame into an offscreen
++// framebuffer whose texture can be composited like any other background texture.
++//
++// All GL-touching methods (renderFrame, and the destructor) MUST run on hyprlock's
++// render thread with the EGL context current - i.e. from within a widget's draw() or
++// during renderer teardown. mpv runs its own decode/demux threads internally; the only
++// cross-thread surface is the render-update callback, which merely sets an atomic flag.
++class CMpvVideo {
++  public:
++    CMpvVideo(const std::string& path, bool loop, bool mute, const std::string& hwdec);
++    ~CMpvVideo();
++
++    CMpvVideo(const CMpvVideo&)            = delete;
++    CMpvVideo& operator=(const CMpvVideo&) = delete;
++
++    // Renders the current frame into the internal FBO (sized to `size`) and returns its
++    // texture. Returns nullptr while the first frame is not decoded yet. EGL context must
++    // be current.
++    const CTexture* renderFrame(const Vector2D& size);
++
++    // The most recently rendered frame texture without advancing/redrawing mpv. Used to
++    // recomposite an existing frame (e.g. when fps-capped). Returns nullptr if no frame yet.
++    const CTexture* lastFrame() const;
++    uint64_t        frameSerial() const { return m_frameSerial; }
++
++    void            setPaused(bool paused);
++    bool            failed() const {
++        return m_failed;
++    }
++    // True once a non-looping video reached its end (frozen on the last frame).
++    bool            ended() const {
++        return m_ended;
++    }
++
++  private:
++    bool                ensureInitialized();
++    void                pumpEvents();
++    void                cleanup();
++
++    mpv_handle*         m_mpv   = nullptr;
++    mpv_render_context* m_glCtx = nullptr;
++    CFramebuffer        m_fb;
++
++    std::atomic<bool>                     m_updateRequested = false; // set by mpv update callback (foreign thread)
++    bool                                  m_initialized     = false;
++    bool                                  m_failed          = false;
++    bool                                  m_hasFrame        = false;
++    bool                                  m_videoReady      = false;
++    bool                                  m_paused          = false;
++    bool                                  m_ended           = false;
++    uint64_t                              m_frameSerial     = 0;
++    std::chrono::steady_clock::time_point m_initTime{}; // for the "no first frame" watchdog
++
++    const std::string   m_path;
++    const std::string   m_hwdec;
++    const bool          m_loop;
++    const bool          m_mute;
++
++    static void         onMpvRenderUpdate(void* ctx);
++};
+diff --git a/src/renderer/widgets/Background.cpp b/src/renderer/widgets/Background.cpp
+--- a/src/renderer/widgets/Background.cpp
++++ b/src/renderer/widgets/Background.cpp
+@@ -11,6 +11,27 @@
+ #include <hyprlang.hpp>
+ #include <filesystem>
+ #include <GLES3/gl32.h>
++#include <array>
++#include <algorithm>
++#include <cctype>
++
++#ifdef HYPRLOCK_WITH_MPV
++#include "../MpvVideo.hpp"
++#include <fstream>
++#endif
++
++static bool isVideoPath(const std::string& path) {
++    static constexpr std::array<std::string_view, 11> VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".flv", ".wmv", ".gif", ".ts", ".m2ts"};
++
++    const auto DOT = path.find_last_of('.');
++    if (DOT == std::string::npos)
++        return false;
++
++    std::string ext = path.substr(DOT);
++    std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return std::tolower(c); });
++
++    return std::ranges::any_of(VIDEO_EXTS, [&](const auto& e) { return e == ext; });
++}
+ 
+ CBackground::CBackground() {
+     blurredFB        = makeUnique<CFramebuffer>();
+@@ -79,6 +100,8 @@
+     if (!reloadCommand.empty() && path.empty())
+         path = runAndGetPath(reloadCommand);
+ 
++    const bool PATH_IS_VIDEO = !isScreenshot && !path.empty() && isVideoPath(path);
++
+     if (isScreenshot) {
+         resourceID = scResourceID; // Fallback to solid background:color when scResourceID==0
+ 
+@@ -86,10 +109,32 @@
+             Log::logger->log(Log::ERR, "No screencopy support! path=screenshot won't work. Falling back to background color.");
+             resourceID = 0;
+         }
++    } else if (PATH_IS_VIDEO) {
++#ifdef HYPRLOCK_WITH_MPV
++        bool        videoLoop = true, videoMute = true;
++        std::string videoHwdec = "auto-safe";
++        try {
++            videoLoop           = std::any_cast<Hyprlang::INT>(props.at("video_loop"));
++            videoMute           = std::any_cast<Hyprlang::INT>(props.at("video_mute"));
++            videoHwdec          = std::any_cast<Hyprlang::STRING>(props.at("video_hwdec"));
++            videoFpsCap         = std::clamp<Hyprlang::INT>(std::any_cast<Hyprlang::INT>(props.at("video_fps_cap")), 0, 240);
++            videoPauseOnBattery = std::any_cast<Hyprlang::INT>(props.at("video_pause_on_battery"));
++            videoFadeTime       = std::clamp(std::any_cast<Hyprlang::FLOAT>(props.at("video_fade_time")), 0.f, 10.f);
++        } catch (const std::exception& e) { Log::logger->log(Log::ERR, "Failed to read video options for CBackground: {}", e.what()); }
++
++        m_video = makeUnique<CMpvVideo>(absolutePath(path, ""), videoLoop, videoMute, videoHwdec);
++
++        if (videoPauseOnBattery) {
++            onBatteryTimerUpdate(); // set initial pause state
++            plantBatteryTimer();
++        }
++#else
++        Log::logger->log(Log::ERR, "background path '{}' looks like a video, but hyprlock was built without libmpv support. Falling back to background color.", path);
++#endif
+     } else if (!path.empty())
+         resourceID = g_asyncResourceManager->requestImage(path, m_imageRevision, nullptr);
+ 
+-    if (!reloadCommand.empty() && reloadTime > -1) {
++    if (!reloadCommand.empty() && reloadTime > -1 && !PATH_IS_VIDEO) {
+         try {
+             if (!isScreenshot)
+                 modificationTime = std::filesystem::last_write_time(absolutePath(path, ""));
+@@ -104,6 +149,22 @@
+         reloadTimer->cancel();
+         reloadTimer.reset();
+     }
++
++#ifdef HYPRLOCK_WITH_MPV
++    if (batteryTimer) {
++        batteryTimer->cancel();
++        batteryTimer.reset();
++    }
++    if (videoFrameTimer) {
++        videoFrameTimer->cancel();
++        videoFrameTimer.reset();
++    }
++    m_video.reset();
++    videoPaused = false;
++    videoFadeTime = 0.f;
++    videoFadeStart.reset();
++    m_blurredVideoSerial = 0;
++#endif
+ 
+     blurredFB->destroyBuffer();
+     pendingBlurredFB->destroyBuffer();
+@@ -225,6 +286,11 @@
+ }
+ 
+ bool CBackground::draw(const SRenderData& data) {
++#ifdef HYPRLOCK_WITH_MPV
++    if (m_video)
++        return drawVideo(data);
++#endif
++
+     updatePrimaryAsset();
+     updatePendingAsset();
+     updateScAsset();
+@@ -344,3 +410,160 @@
+     AWP<IWidget> widget(m_self);
+     g_asyncResourceManager->requestImage(path, m_imageRevision, widget);
+ }
++
++#ifdef HYPRLOCK_WITH_MPV
++
++bool CBackground::drawVideo(const SRenderData& data) {
++    updateScAsset(); // enables the crossfade-from-screenshot during the lock fade-in
++
++    // Render the solid color (and screenshot during fade-in) while there is no video frame to show yet.
++    const auto renderFallback = [&]() {
++        if (data.opacity < 1.0 && scAsset) {
++            const auto& SCTEX  = getScAssetTex();
++            const auto  SCTEXBOX = getScaledBoxForTextureSize(SCTEX.m_vSize, viewport);
++            g_pRenderer->renderTexture(SCTEXBOX, SCTEX, 1, 0, HYPRUTILS_TRANSFORM_FLIPPED_180);
++            CHyprColor col = color;
++            col.a *= data.opacity;
++            renderRect(col);
++            return true; // keep animating the fade
++        }
++        renderRect(color);
++        return data.opacity < 1.0;
++    };
++
++    const CTexture* videoTex = m_video->failed() ? nullptr : m_video->renderFrame(viewport);
++    if (m_video->failed()) {
++        m_video.reset(); // stop decoder threads immediately; future draws use the solid-color path.
++        return renderFallback();
++    }
++
++    const bool ACTIVE = !videoPaused && !m_video->ended();
++    if ((ACTIVE || !videoTex) && videoFpsCap > 0)
++        plantVideoFrameTimer();
++
++    if (!videoTex) {
++        renderFallback();
++        return videoFpsCap == 0 || data.opacity < 1.0;
++    }
++
++    // Start only after a real frame is available: decoder startup must not consume the fade.
++    // Use a monotonic clock independently of the global UI animation setting.
++    const auto NOW = std::chrono::steady_clock::now();
++    if (!videoFadeStart)
++        videoFadeStart = NOW;
++    const float ELAPSED = std::chrono::duration<float>(NOW - *videoFadeStart).count();
++    const float PROGRESS = videoFadeTime > 0.f ? std::clamp(ELAPSED / videoFadeTime, 0.f, 1.f) : 1.f;
++    const float VIDEOALPHA = PROGRESS * PROGRESS * (3.f - 2.f * PROGRESS);
++
++    // Reuse the image blur path: render the video frame into blurredFB and blur it in place.
++    const CTexture* tex = videoTex;
++    if (blurPasses > 0) {
++        if (!blurredFB->isAllocated() || m_blurredVideoSerial != m_video->frameSerial()) {
++            renderToFB(*videoTex, *blurredFB, blurPasses);
++            m_blurredVideoSerial = m_video->frameSerial();
++        }
++        tex = &blurredFB->m_cTex;
++    }
++
++    const auto TEXBOX = getScaledBoxForTextureSize(tex->m_vSize, viewport);
++    if (data.opacity < 1.0 && scAsset) {
++        const auto& SCTEX = getScAssetTex();
++        g_pRenderer->renderTextureMix(TEXBOX, SCTEX, *tex, VIDEOALPHA, data.opacity, 0);
++    } else
++        g_pRenderer->renderTexture(TEXBOX, *tex, VIDEOALPHA, 0);
++
++    // With a cap, a timer schedules the next redraw instead of spinning at monitor refresh.
++    // UI/fade animations can independently request their own frames.
++    return (ACTIVE && videoFpsCap == 0) || data.opacity < 1.0 || PROGRESS < 1.f;
++}
++
++void CBackground::plantVideoFrameTimer() {
++    if (videoFrameTimer)
++        return;
++    videoFrameTimer = g_pHyprlock->addTimer(std::chrono::nanoseconds(1'000'000'000 / videoFpsCap),
++        [REF = m_self](auto, auto) {
++            if (auto bg = REF.lock(); bg) {
++                bg->videoFrameTimer.reset();
++                if (bg->m_video && !g_pHyprlock->isTerminating())
++                    g_pHyprlock->renderOutput(bg->outputPort);
++            }
++        }, nullptr);
++}
++
++static bool readFirstLine(const std::filesystem::path& path, std::string& out) {
++    std::ifstream f(path);
++    if (!f.is_open())
++        return false;
++    std::getline(f, out);
++    return true;
++}
++
++static bool onBatteryPower() {
++    namespace fs = std::filesystem;
++    std::error_code ec;
++
++    const fs::path BASE = "/sys/class/power_supply";
++    if (!fs::is_directory(BASE, ec))
++        return false;
++
++    bool sawMains = false, mainsOnline = false;
++    bool sawBattery = false, batteryDischarging = false;
++
++    for (fs::directory_iterator it(BASE, ec), end; !ec && it != end; it.increment(ec)) {
++        const auto& entry = *it;
++        std::string type;
++        if (!readFirstLine(entry.path() / "type", type))
++            continue;
++
++        if (type == "Mains") {
++            std::string online;
++            if (readFirstLine(entry.path() / "online", online)) {
++                sawMains = true;
++                mainsOnline |= (online == "1");
++            }
++        } else if (type == "Battery") {
++            std::string status;
++            if (readFirstLine(entry.path() / "status", status)) {
++                sawBattery = true;
++                batteryDischarging |= (status == "Discharging");
++            }
++        }
++    }
++
++    if (sawMains)
++        return !mainsOnline;
++    if (sawBattery)
++        return batteryDischarging;
++
++    return false; // no power supply info (e.g. desktop) - never pause
++}
++
++static void onBatteryTimer(AWP<CBackground> ref) {
++    if (auto PBG = ref.lock(); PBG) {
++        PBG->onBatteryTimerUpdate();
++        PBG->plantBatteryTimer();
++    }
++}
++
++void CBackground::plantBatteryTimer() {
++    batteryTimer = g_pHyprlock->addTimer(std::chrono::seconds(5), [REF = m_self](auto, auto) { onBatteryTimer(REF); }, nullptr);
++}
++
++void CBackground::onBatteryTimerUpdate() {
++    if (!m_video)
++        return;
++
++    const bool ONBATTERY = onBatteryPower();
++    if (ONBATTERY == videoPaused)
++        return;
++
++    videoPaused = ONBATTERY;
++    m_video->setPaused(ONBATTERY);
++    Log::logger->log(Log::INFO, "[mpv] video background {} (on battery: {})", ONBATTERY ? "paused" : "resumed", ONBATTERY);
++
++    // While paused, drawVideo() returns false and the per-output frame loop idles - so a plain property
++    // change won't be drawn. Kick a render so the pause/resume actually takes visible effect.
++    g_pHyprlock->renderAllOutputs();
++}
++
++#endif // HYPRLOCK_WITH_MPV
+diff --git a/src/renderer/widgets/Background.hpp b/src/renderer/widgets/Background.hpp
+--- a/src/renderer/widgets/Background.hpp
++++ b/src/renderer/widgets/Background.hpp
+@@ -11,9 +11,15 @@
+ #include <unordered_map>
+ #include <any>
+ #include <filesystem>
++#include <chrono>
++#include <optional>
+ 
+ struct SPreloadedAsset;
+ class COutput;
++
++#ifdef HYPRLOCK_WITH_MPV
++class CMpvVideo;
++#endif
+ 
+ class CBackground : public IWidget {
+   public:
+@@ -42,6 +48,13 @@
+     void            onReloadTimerUpdate();
+     void            plantReloadTimer();
+     void            startCrossFade();
++
++#ifdef HYPRLOCK_WITH_MPV
++    bool            drawVideo(const SRenderData& data);
++    void            plantVideoFrameTimer();
++    void            plantBatteryTimer();
++    void            onBatteryTimerUpdate();
++#endif
+ 
+   private:
+     AWP<CBackground> m_self;
+@@ -82,4 +95,16 @@
+     ASP<CTimer>                     reloadTimer;
+     std::filesystem::file_time_type modificationTime;
+     size_t                          m_imageRevision = 0;
++
++#ifdef HYPRLOCK_WITH_MPV
++    UP<CMpvVideo>                         m_video;
++    int                                   videoFpsCap         = 30;
++    bool                                  videoPauseOnBattery = false;
++    bool                                  videoPaused         = false;
++    float                                 videoFadeTime       = 0.f;
++    std::optional<std::chrono::steady_clock::time_point> videoFadeStart;
++    ASP<CTimer>                           videoFrameTimer;
++    uint64_t                              m_blurredVideoSerial = 0;
++    ASP<CTimer>                           batteryTimer;
++#endif
+ };

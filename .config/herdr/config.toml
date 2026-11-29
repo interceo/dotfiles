@@ -1,0 +1,164 @@
+onboarding = false
+
+[ui.toast]
+delivery = "system"
+
+[ui.sound]
+enabled = false
+
+[ui]
+status_indicators = "symbols"
+
+[theme]
+name = "catppuccin"
+auto_switch = false
+
+[keys]
+switch_tab = "prefix+1..9"
+switch_workspace = ""
+
+# Hyprland-style pane controls: Alt replaces Super.
+# Keep the default Ctrl+B shortcuts as aliases.
+focus_pane_left = ["prefix+h", "alt+left"]
+focus_pane_down = ["prefix+j", "alt+down"]
+focus_pane_up = ["prefix+k", "alt+up"]
+focus_pane_right = ["prefix+l", "alt+right"]
+split_vertical = ["prefix+v", "alt+v"]
+split_horizontal = ["prefix+minus", "alt+minus"]
+resize_mode = ["prefix+r", "alt+r"]
+zoom = ["prefix+z", "alt+f"]
+close_pane = ["prefix+x", "alt+shift+q"]
+
+[[keys.command]]
+key = "alt+1"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" tab 1'
+description = "Tab 1: focus or create"
+
+[[keys.command]]
+key = "alt+2"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" tab 2'
+description = "Tab 2: focus or create"
+
+[[keys.command]]
+key = "alt+3"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" tab 3'
+description = "Tab 3: focus or create"
+
+[[keys.command]]
+key = "alt+4"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" tab 4'
+description = "Tab 4: focus or create"
+
+[[keys.command]]
+key = "alt+5"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" tab 5'
+description = "Tab 5: focus or create"
+
+[[keys.command]]
+key = "alt+6"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" tab 6'
+description = "Tab 6: focus or create"
+
+[[keys.command]]
+key = "alt+7"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" tab 7'
+description = "Tab 7: focus or create"
+
+[[keys.command]]
+key = "alt+8"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" tab 8'
+description = "Tab 8: focus or create"
+
+[[keys.command]]
+key = "alt+9"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" tab 9'
+description = "Tab 9: focus or create"
+
+[[keys.command]]
+key = "alt+shift+1"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" workspace 1'
+description = "Workspace 1: focus or create"
+
+[[keys.command]]
+key = "alt+shift+2"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" workspace 2'
+description = "Workspace 2: focus or create"
+
+[[keys.command]]
+key = "alt+shift+3"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" workspace 3'
+description = "Workspace 3: focus or create"
+
+[[keys.command]]
+key = "alt+shift+4"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" workspace 4'
+description = "Workspace 4: focus or create"
+
+[[keys.command]]
+key = "alt+shift+5"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" workspace 5'
+description = "Workspace 5: focus or create"
+
+[[keys.command]]
+key = "alt+shift+6"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" workspace 6'
+description = "Workspace 6: focus or create"
+
+[[keys.command]]
+key = "alt+shift+7"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" workspace 7'
+description = "Workspace 7: focus or create"
+
+[[keys.command]]
+key = "alt+shift+8"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" workspace 8'
+description = "Workspace 8: focus or create"
+
+[[keys.command]]
+key = "alt+shift+9"
+type = "shell"
+command = 'python3 "$HOME/.config/herdr/scripts/go-or-create.py" workspace 9'
+description = "Workspace 9: focus or create"
+
+# Swap the active pane with its neighbor.
+
+[[keys.command]]
+key = "alt+shift+left"
+type = "shell"
+command = '"${HERDR_BIN_PATH:-herdr}" pane swap --pane "${HERDR_ACTIVE_PANE_ID:?}" --direction left'
+description = "Swap pane left"
+
+[[keys.command]]
+key = "alt+shift+right"
+type = "shell"
+command = '"${HERDR_BIN_PATH:-herdr}" pane swap --pane "${HERDR_ACTIVE_PANE_ID:?}" --direction right'
+description = "Swap pane right"
+
+[[keys.command]]
+key = "alt+shift+up"
+type = "shell"
+command = '"${HERDR_BIN_PATH:-herdr}" pane swap --pane "${HERDR_ACTIVE_PANE_ID:?}" --direction up'
+description = "Swap pane up"
+
+[[keys.command]]
+key = "alt+shift+down"
+type = "shell"
+command = '"${HERDR_BIN_PATH:-herdr}" pane swap --pane "${HERDR_ACTIVE_PANE_ID:?}" --direction down'
+description = "Swap pane down"

@@ -1,0 +1,118 @@
+initial-csd: advertise the existing CSD suppression policy in the initial configure
+
+Base: Hyprland 0.57.2 after hyprland-noscreenshare.patch and hyprland-scratch.patch.
+Avoid a transient Qt shadow frame before the map configure. The regression client
+requires the first configure to suppress CSD and checks that this does not make
+the window internally maximized.
+
+diff --git a/src/protocols/XDGShell.cpp b/src/protocols/XDGShell.cpp
+--- a/src/protocols/XDGShell.cpp
++++ b/src/protocols/XDGShell.cpp
+@@ -561,11 +561,12 @@
+             return;
+         }
+ 
++        // Suppress CSD in the initial configure, before the first client buffer.
++        // Doing this on map makes Qt briefly restore its frame during fullscreen startup.
++        if (m_initialCommit && m_toplevel)
++            m_toplevel->setMaximized(true);
++
+         if (m_surface->m_current.texture && !m_mapped) {
+-            // this forces apps to not draw CSD.
+-            if (m_toplevel)
+-                m_toplevel->setMaximized(true);
+-
+             m_mapped = true;
+             m_surface->map();
+             m_events.map.emit();
+diff --git a/hyprtester/clients/xdg-initial-maximize.cpp b/hyprtester/clients/xdg-initial-maximize.cpp
+--- a/hyprtester/clients/xdg-initial-maximize.cpp
++++ b/hyprtester/clients/xdg-initial-maximize.cpp
+@@ -6,6 +6,7 @@
+ #include <format>
+ #include <optional>
+ #include <print>
++#include <span>
+ #include <string>
+ #include <sys/mman.h>
+ #include <unistd.h>
+@@ -24,6 +25,7 @@
+ enum class eMaximizeTiming : uint8_t {
+     BEFORE_INITIAL_COMMIT,
+     BEFORE_MAP,
++    NONE,
+ };
+ 
+ struct SState {
+@@ -44,9 +46,11 @@
+     CSharedPointer<CCXdgToplevel>  toplevel;
+     Vector2D                       geometry = {640, 480};
+ 
+-    eMaximizeTiming                timing     = eMaximizeTiming::BEFORE_INITIAL_COMMIT;
+-    bool                           requested  = false;
+-    bool                           shouldExit = false;
++    eMaximizeTiming                timing                   = eMaximizeTiming::BEFORE_INITIAL_COMMIT;
++    bool                           requested                = false;
++    bool                           shouldExit               = false;
++    bool                           initialConfigureReceived = false;
++    bool                           failed                   = false;
+ };
+ 
+ static void clientLog(const std::string& message) {
+@@ -63,6 +67,8 @@
+         return eMaximizeTiming::BEFORE_INITIAL_COMMIT;
+     if (ARG == "before-map")
+         return eMaximizeTiming::BEFORE_MAP;
++    if (ARG == "initial-configure")
++        return eMaximizeTiming::NONE;
+ 
+     return std::nullopt;
+ }
+@@ -151,7 +157,18 @@
+         return false;
+ 
+     state.toplevel->setClose([&state](CCXdgToplevel*) { state.shouldExit = true; });
+-    state.toplevel->setConfigure([&state](CCXdgToplevel*, int32_t width, int32_t height, wl_array*) {
++    state.toplevel->setConfigure([&state](CCXdgToplevel*, int32_t width, int32_t height, wl_array* states) {
++        if (!state.initialConfigureReceived && state.timing == eMaximizeTiming::NONE) {
++            const std::span<const uint32_t> STATES{sc<const uint32_t*>(states->data), states->size / sizeof(uint32_t)};
++            if (std::ranges::find(STATES, XDG_TOPLEVEL_STATE_MAXIMIZED) == STATES.end()) {
++                clientLog("initial configure did not suppress CSD");
++                state.failed = state.shouldExit = true;
++                return;
++            }
++            clientLog("initial configure suppresses CSD");
++        }
++        state.initialConfigureReceived = true;
++
+         if (width > 0)
+             state.geometry.x = width;
+         if (height > 0)
+@@ -212,7 +229,7 @@
+ int main(int argc, char** argv) {
+     const auto TIMING = parseTiming(argc, argv);
+     if (!TIMING) {
+-        clientLog("usage: xdg-initial-maximize <before-initial-commit|before-map>");
++        clientLog("usage: xdg-initial-maximize <before-initial-commit|before-map|initial-configure>");
+         return 1;
+     }
+ 
+@@ -235,5 +252,5 @@
+     }
+ 
+     disconnect(state);
+-    return 0;
+-}
++    return state.failed ? 1 : 0;
++}
+diff --git a/hyprtester/src/tests/clients/xdg-initial-maximize.cpp b/hyprtester/src/tests/clients/xdg-initial-maximize.cpp
+--- a/hyprtester/src/tests/clients/xdg-initial-maximize.cpp
++++ b/hyprtester/src/tests/clients/xdg-initial-maximize.cpp
+@@ -72,3 +72,7 @@
+ TEST_CASE(xdgMaximizeBeforeMapIsIgnored) {
+     CALL_SUBTEST(initialMaximizeIsIgnored, "before-map");
+ }
++
++TEST_CASE(xdgInitialConfigureSuppressesCSD) {
++    CALL_SUBTEST(initialMaximizeIsIgnored, "initial-configure");
++}

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+theme_dir="$HOME/.config/rofi/config"
+shutdown="   Shutdown"
+reboot="   Restart"
+suspend="󰤄   Sleep"
+logout="󰗽   Logout"
+lock="󰌾   Lock"
+
+confirm() {
+    local answer
+    answer=$(printf 'No\nYes\n' | rofi -dmenu -i -selected-row 0 \
+        -p "Are you sure?" -theme "$theme_dir/confirm.rasi") || return 1
+    [[ "${answer,,}" == yes || "${answer,,}" == y ]]
+}
+
+require_lock_service() {
+    if ! systemctl --user is-active --quiet hypridle.service; then
+        rofi -e "Hypridle is not running. Start it before locking or sleeping."
+        return 1
+    fi
+}
+
+lock_session() {
+    if [[ ! -x /run/current-system/sw/bin/hyprlock ]]; then
+        rofi -e "Hyprlock is unavailable in the active system."
+        return 1
+    fi
+    pidof hyprlock || /run/current-system/sw/bin/hyprlock --no-fade-in
+}
+
+chosen=$(printf '%s\n' "$shutdown" "$reboot" "$suspend" "$logout" "$lock" |
+    rofi -dmenu -selected-row 0 -theme "$theme_dir/powermenu.rasi") || exit 0
+
+case "$chosen" in
+    "$shutdown") if confirm; then systemctl poweroff; fi ;;
+    "$reboot") if confirm; then systemctl reboot; fi ;;
+    "$suspend")
+        if confirm; then
+            require_lock_service
+            # Hypridle handles PrepareForSleep and waits for the lock surface.
+            systemctl suspend
+        fi
+        ;;
+    "$logout") if confirm; then hyprctl dispatch 'hl.dsp.exit()'; fi ;;
+    "$lock") lock_session ;;
+esac

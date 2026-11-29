@@ -1,0 +1,65 @@
+SwayNC: compact previews, omit mark-as-read, and preserve raw avatar aspect ratios.
+
+--- a/src/notification/notification.vala
++++ b/src/notification/notification.vala
+@@ -124,7 +124,7 @@
+                     timeout_delay: timeout,
+                     timeout_low_delay: timeout_low,
+                     timeout_critical_delay: timeout_critical,
+-                    number_of_body_lines: 5
++                    number_of_body_lines: 3
+             );
+             this.param = param;
+             build_noti ();
+@@ -306,6 +306,13 @@
+ 
+         private void set_body () {
+             string text = param.body ?? "";
++
++            // Pango applies a negative line limit per paragraph. Flatten only
++            // popup previews so explicit newlines cannot bypass the limit.
++            // The original body and control-center presentation stay intact.
++            if (notification_type == NotificationType.FLOATING) {
++                text = text.replace ("\r\n", " ").replace ("\r", " ").replace ("\n", " ");
++            }
+ 
+             this.body.set_lines (this.number_of_body_lines);
+ 
+@@ -578,6 +585,10 @@
+                 int max_children_per_line = 0;
+                 // Add notification specified actions
+                 foreach (var action in param.actions.data) {
++                    // Telegram uses this stable action ID regardless of UI language.
++                    if (action.identifier == "mail-mark-read") {
++                        continue;
++                    }
+                     max_children_per_line++;
+                     Gtk.FlowBoxChild flowbox_child = new Gtk.FlowBoxChild ();
+                     flowbox_child.add_css_class ("notification-action");
+@@ -589,6 +600,7 @@
+                     flowbox_child.set_child (action_button);
+                 }
+                 alt_actions_box.set_max_children_per_line (max_children_per_line.clamp (1, 7));
++                alt_actions_box.set_visible (alt_actions_box.get_first_child () != null);
+             }
+         }
+ 
+--- a/src/functions.vala
++++ b/src/functions.vala
+@@ -79,8 +79,14 @@
+                                                                   data.height,
+                                                                   data.rowstride,
+                                                                   null);
+-            Gdk.Pixbuf scaled = pixbuf.scale_simple (natural_size.width,
+-                                                     natural_size.height,
++            // Gtk.Image's measured size may include asymmetric CSS margins.
++            // Fit raw image-data without stretching its source aspect ratio.
++            double scale = double.min (
++                (double) int.max (1, natural_size.width) / pixbuf.width,
++                (double) int.max (1, natural_size.height) / pixbuf.height);
++            int width = int.max (1, (int) Math.round (pixbuf.width * scale));
++            int height = int.max (1, (int) Math.round (pixbuf.height * scale));
++            Gdk.Pixbuf scaled = pixbuf.scale_simple (width, height,
+                                                      Gdk.InterpType.BILINEAR);
+ 
+             Gdk.Texture texture = Gdk.Texture.for_pixbuf (scaled);

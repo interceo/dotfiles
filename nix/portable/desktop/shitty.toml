@@ -1,0 +1,57 @@
+# Kitty uses points for font size and padding. Shitty uses logical pixels.
+font = ["Maple Mono"]
+fontsize = 15
+border = 4
+backgroundOpacity = 0.75
+saveLines = 2000
+no-decorations = false
+uriScheme = ["file", "ftp", "ftps", "gemini", "git", "gopher", "http", "https", "irc", "ircs", "kitty", "mailto", "news", "sftp", "ssh"]
+
+# Adwaita Darker from Kitty's current-theme.conf.
+bg = "#000000"
+fg = "#deddda"
+cr = "#deddda"
+color0 = "#000000"
+color1 = "#ed333b"
+color2 = "#57e389"
+color3 = "#ff7800"
+color4 = "#62a0ea"
+color5 = "#9141ac"
+color6 = "#5bc8af"
+color7 = "#deddda"
+color8 = "#9a9996"
+color9 = "#f66151"
+color10 = "#8ff0a4"
+color11 = "#ffa348"
+color12 = "#99c1f1"
+color13 = "#dc8add"
+color14 = "#93ddc2"
+color15 = "#f6f5f4"
+
+# Match the US base layout even when the active Hyprland layout is Russian.
+# Ctrl+Shift+C/V already use the base layout for copy and paste.
+remap = [
+  "alt+v=alt+v",
+  "alt+r=alt+r",
+  "alt+f=alt+f",
+  "alt+shift+q=alt+shift+q",
+  "alt+-=alt+-",
+  "alt+1=alt+1",
+  "alt+shift+1=alt+shift+1",
+  "alt+2=alt+2",
+  "alt+shift+2=alt+shift+2",
+  "alt+3=alt+3",
+  "alt+shift+3=alt+shift+3",
+  "alt+4=alt+4",
+  "alt+shift+4=alt+shift+4",
+  "alt+5=alt+5",
+  "alt+shift+5=alt+shift+5",
+  "alt+6=alt+6",
+  "alt+shift+6=alt+shift+6",
+  "alt+7=alt+7",
+  "alt+shift+7=alt+shift+7",
+  "alt+8=alt+8",
+  "alt+shift+8=alt+shift+8",
+  "alt+9=alt+9",
+  "alt+shift+9=alt+shift+9",
+]

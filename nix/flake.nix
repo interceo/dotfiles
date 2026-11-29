@@ -17,21 +17,54 @@
      # под которую пишется утилита и MCP. Снимать пин вручную и осознанно.
      nixpkgs-davinci.url = "github:NixOS/nixpkgs/e158d9ed9b51c98974c5e66e1ba1c9e0255fecaa";
 
+     # Update this ABI and the compositor / lock patches together.
+     nixpkgs-hyprland.url = "github:NixOS/nixpkgs/d4f25a3e562008648d45bcf2d70bcc7422cad84e";
+     shitty = {
+       url = "git+file:///home/interceo/project/shitty?ref=HEAD";
+       inputs.nixpkgs.follows = "nixpkgs";
+     };
+
+     yamusic-src = {
+       url = "git+file:///home/interceo/project/yamusic?ref=HEAD";
+       flake = false;
+     };
+
      home-manager = {
        url = "github:nix-community/home-manager";
        inputs.nixpkgs.follows = "nixpkgs";
      };
    };
 
-   outputs = { self, nixpkgs, nixpkgs-throne, nixpkgs-davinci, home-manager, nixpkgs-codex, ... }: {
+   outputs = inputs@{ self, nixpkgs, nixpkgs-throne, nixpkgs-davinci, home-manager, nixpkgs-codex, ... }:
+   let
+     system = "x86_64-linux";
+     pkgs = import nixpkgs { inherit system; };
+     shitty = inputs.shitty.packages.${system}.default.overrideAttrs (old: {
+       patches = (old.patches or [ ]) ++ [
+         ./portable/packages/shitty/background-opacity.patch
+         ./portable/packages/shitty/kitty-graphics.patch
+       ];
+       buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.libpng pkgs.zlib ];
+     });
+     yamusic = pkgs.callPackage ./portable/packages/yamusic { source = inputs.yamusic-src; };
+     yamusicTerminal = pkgs.writeShellScriptBin "yamusic-terminal" ''
+       exec ${shitty}/bin/st \
+         -title yamusic -titleFallback none -e ${yamusic}/bin/yamusic "$@"
+     '';
+   in {
+     packages.${system} = { inherit shitty yamusic; yamusic-terminal = yamusicTerminal; };
+
      nixosConfigurations.nixos = nixpkgs.lib.nixosSystem {
        system = "x86_64-linux";
 
        # Пинованный nixpkgs для davinci — оверлей живёт в configuration.nix
-       specialArgs = { inherit nixpkgs-davinci; };
+       specialArgs = { inherit inputs nixpkgs-davinci; };
 
        modules = [
-         ./configuration.nix
+         ./hosts/nixos
+         ./portable/desktop/hypr
+         ./portable/modules/desktop-priorities.nix
+         { fonts.packages = [ pkgs.nerd-fonts.iosevka-term ]; }
 
          { nixpkgs.overlays = [
     		(final: prev: {
@@ -52,7 +85,12 @@
            home-manager.useGlobalPkgs = true;
            home-manager.useUserPackages = true;
            home-manager.backupFileExtension = "hm-bak";
-           home-manager.users.interceo = import ./home.nix;
+           home-manager.extraSpecialArgs = { inherit inputs shitty; };
+           home-manager.users.interceo.imports = [
+             ./hosts/nixos/home.nix
+             ./hosts/nixos/selected-projects.nix
+             ./portable/home.nix
+           ];
          }
 
          # Чтобы `nix shell nixpkgs#foo`, `nix-shell -p` и <nixpkgs>

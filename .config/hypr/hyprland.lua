@@ -1,4 +1,4 @@
-local terminal    = "kitty"
+local terminal    = "st"
 local filemanager = "nemo"
 
 local leftMonitor = "desc:Xiaomi Corporation Mi Monitor 0x00000001"
@@ -20,13 +20,13 @@ end
 if monitorMode == "right" then
     hl.monitor({output = leftMonitor, disabled = true})
 else
-    hl.monitor({output = leftMonitor, mode = "3840x2160@160", position = "0x0", scale = 1.5, bitdepth=10})
+    hl.monitor({output = leftMonitor, mode = "3840x2160@160", position = "0x0", scale = 1, bitdepth=10})
 end
 
 if monitorMode == "left" then
     hl.monitor({output = rightMonitor, disabled = true})
 else
-    hl.monitor({output = rightMonitor, mode = "2560x1440@144", position = "2560x0", scale = 1,})
+    hl.monitor({output = rightMonitor, mode = "2560x1440@144", position = "3840x0", scale = 1,})
 end
 
 
@@ -56,11 +56,11 @@ hl.config({
       inactive_border = "rgba(595959aa)",
     }
   },
-  
+
   decoration = {
     rounding = 10,
     rounding_power = 2,
-    
+
     active_opacity = 1.0,
     inactive_opacity = 1.0,
     dim_special = 0,
@@ -102,7 +102,7 @@ hl.config({
         kb_layout  = "us,ru",
         kb_variant = "",
         kb_model   = "",
-        kb_options = "grp:win_space_toggle",
+        kb_options = "", -- Super+Space is handled by daily.lua.
         kb_rules   = "",
 
 	accel_profile = "flat",
@@ -125,34 +125,6 @@ hl.config({
 
 
 
-hl.curve("easeOutQuint",   { type = "bezier", points = { {0.23, 1},    {0.32, 1}    } })
-hl.curve("easeInOutCubic", { type = "bezier", points = { {0.65, 0.05}, {0.36, 1}    } })
-hl.curve("linear",         { type = "bezier", points = { {0, 0},       {1, 1}       } })
-hl.curve("almostLinear",   { type = "bezier", points = { {0.5, 0.5},   {0.75, 1}    } })
-hl.curve("quick",          { type = "bezier", points = { {0.15, 0},    {0.1, 1}     } })
-
--- Default springs
-hl.curve("easy",           { type = "spring", mass = 1, stiffness = 238.1191, dampening = 24.21279333 })
-
-hl.animation({ leaf = "global",        enabled = true,  speed = 10,   bezier = "default" })
-hl.animation({ leaf = "border",        enabled = true,  speed = 5.39, bezier = "easeOutQuint" })
-hl.animation({ leaf = "windows",       enabled = true,  speed = 4.79, spring = "easy" })
-hl.animation({ leaf = "windowsIn",     enabled = true,  speed = 4.1,  spring = "easy",         style = "popin 87%" })
-hl.animation({ leaf = "windowsOut",    enabled = true,  speed = 1.49, bezier = "linear",       style = "popin 87%" })
-hl.animation({ leaf = "fadeIn",        enabled = true,  speed = 1.73, bezier = "almostLinear" })
-hl.animation({ leaf = "fadeOut",       enabled = true,  speed = 1.46, bezier = "almostLinear" })
-hl.animation({ leaf = "fade",          enabled = true,  speed = 3.03, bezier = "quick" })
-hl.animation({ leaf = "layers",        enabled = true,  speed = 3.81, bezier = "easeOutQuint" })
-hl.animation({ leaf = "layersIn",      enabled = true,  speed = 4,    bezier = "easeOutQuint", style = "fade" })
-hl.animation({ leaf = "layersOut",     enabled = true,  speed = 1.5,  bezier = "linear",       style = "fade" })
-hl.animation({ leaf = "fadeLayersIn",  enabled = true,  speed = 1.79, bezier = "almostLinear" })
-hl.animation({ leaf = "fadeLayersOut", enabled = true,  speed = 1.39, bezier = "almostLinear" })
-hl.animation({ leaf = "workspaces",    enabled = true,  speed = 1.94, bezier = "almostLinear", style = "fade" })
-hl.animation({ leaf = "workspacesIn",  enabled = true,  speed = 1.21, bezier = "almostLinear", style = "fade" })
-hl.animation({ leaf = "workspacesOut", enabled = true,  speed = 1.94, bezier = "almostLinear", style = "fade" })
-hl.animation({ leaf = "zoomFactor",    enabled = true,  speed = 7,    bezier = "quick" })
-
-
 -- ═══ i3-подобный скретчпад ══════════════════════════════════════════
 -- Нативный, из патча scratch (~/project/hyprland-scratch.patch). Мешок —
 -- скрытый special:scratch:default, который никогда не показывается целиком;
@@ -166,13 +138,12 @@ hl.animation({ leaf = "zoomFactor",    enabled = true,  speed = 7,    bezier = "
 
 
 local mainMod = "SUPER"
+dofile(os.getenv("HOME") .. "/.config/hypr/daily.lua")(mainMod, "kitty --single-instance")
 
 hl.bind(mainMod .. " + RETURN", hl.dsp.exec_cmd(terminal))
 hl.bind(mainMod .. " + A", hl.dsp.exec_cmd("alacritty"))
 hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(filemanager))
 hl.bind(mainMod .. " + SHIFT + Q", hl.dsp.window.close())
-hl.bind(mainMod .. " + SHIFT + R", hl.dsp.exec_cmd("hyprctl reload"))
-hl.bind(mainMod .. " + SHIFT + S", hl.dsp.exec_cmd("hyprshot -m region"))
 -- все мониторы одним кадром, сразу в буфер обмена (без выбора и без файла на диске)
 hl.bind("Print", hl.dsp.exec_cmd("~/.config/hypr/scripts/screenshot-all.sh"))
 hl.bind(mainMod .. " + M", hl.dsp.exec_cmd("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'"))
@@ -182,7 +153,6 @@ hl.bind(mainMod .. " + SHIFT + D", hl.dsp.exec_cmd("~/.config/rofi/bin/launcher_
 
 hl.bind(mainMod .. " + P", hl.dsp.exec_cmd("wlopm --toggle '*'"))
 
-hl.bind(mainMod .. " + R", hl.dsp.window.resize(), { key = true })
 hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }))
 
 -- скретчпад, как в ~/.config/i3/config:77-78
@@ -255,6 +225,44 @@ local suppressMaximizeRule = hl.window_rule({
 })
 -- suppressMaximizeRule:set_enabled(false)
 
+do
+    local telegramClass = "org.telegram.desktop"
+    local viewerTitle = "Media viewer"
+
+    hl.window_rule({
+        name = "telegram-media-viewer",
+        match = { class = "^org[.]telegram[.]desktop$", initial_title = "^" .. viewerTitle .. "$" },
+        float = true,
+        fullscreen = true,
+    })
+
+    hl.on("window.close", function(viewer)
+        if viewer.class ~= telegramClass or viewer.initial_title ~= viewerTitle
+            or hl.get_active_window() ~= viewer or not viewer.workspace then
+            return
+        end
+
+        local chat
+        for _, window in ipairs(hl.get_windows({ class = telegramClass, workspace = viewer.workspace })) do
+            if window.pid == viewer.pid and window.initial_title ~= viewerTitle and not window.hidden
+                and (not chat or (window.focus_history_id >= 0
+                    and (chat.focus_history_id < 0 or window.focus_history_id < chat.focus_history_id))) then
+                chat = window
+            end
+        end
+
+        if chat then
+            -- Hyprland selects its next window after emitting window.close.
+            hl.timer(function()
+                if chat.visible and chat.workspace and chat.workspace.visible
+                    and hl.get_active_window() ~= chat then
+                    hl.dispatch(hl.dsp.focus({ window = chat }))
+                end
+            end, { timeout = 1, type = "oneshot" })
+        end
+    end)
+end
+
 hl.window_rule({
     -- Fix some dragging issues with XWayland
     name  = "fix-xwayland-drags",
@@ -311,7 +319,10 @@ hl.window_rule({
 
 
 hl.on("hyprland.start", function()
-  hl.exec_cmd("systemctl --user stop hyprland-session.target; systemctl --user start hyprland-session.target")
+  hl.exec_cmd("systemctl --user stop hyprland-session.target; "
+    .. "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP; "
+    .. "systemctl --user start hyprland-session.target && "
+    .. "if command -v swaync-client >/dev/null 2>&1; then systemctl --user start swaync.service; fi")
   -- при перелогине портал падает вместе со старым композитором и упирается в лимит
   -- рестартов systemd раньше, чем поднимется новый -> без этого захват экрана не работает
   hl.exec_cmd("systemctl --user reset-failed xdg-desktop-portal-hyprland.service; systemctl --user restart xdg-desktop-portal-hyprland.service")
@@ -319,3 +330,19 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("hyprpaper")
   hl.exec_cmd("firefox", { workspace = 2 })
 end)
+
+-- Home Manager installs this fragment with the corresponding packages.
+local portable = os.getenv("HOME") .. "/.config/hypr/portable.lua"
+local file = io.open(portable, "r")
+if file then
+    file:close()
+    dofile(portable)(mainMod)
+end
+
+-- Music uses a separate scratchpad, so closing the view keeps audio playing.
+local music = os.getenv("HOME") .. "/.config/hypr/yamusic.lua"
+local musicConfig = io.open(music, "r")
+if musicConfig then
+    musicConfig:close()
+    dofile(music)
+end

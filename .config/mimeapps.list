@@ -21,6 +21,7 @@ x-scheme-handler/throne=throne-url-handler.desktop
 x-scheme-handler/driscord=driscord-invite.desktop
 x-scheme-handler/ton=org.telegram.desktop.desktop
 x-scheme-handler/ror2mm=r2modman.desktop
+x-scheme-handler/obsidian=md.obsidian.Obsidian.desktop
 
 [Added Associations]
 x-scheme-handler/tg=org.telegram.desktop.desktop;
@@ -38,3 +39,4 @@ application/x-extension-xhtml=firefox.desktop;
 application/x-extension-xht=firefox.desktop;
 x-scheme-handler/ton=org.telegram.desktop.desktop;
 x-scheme-handler/ror2mm=r2modman.desktop;
+x-scheme-handler/obsidian=md.obsidian.Obsidian.desktop;

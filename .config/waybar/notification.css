@@ -1,0 +1,13 @@
+/* Notification center: inherits each output's Waybar font size. */
+#custom-notification {
+  color: #ebdbb2;
+  background: rgba(34, 34, 34, 0.99);
+  border: 3px solid #d8a657;
+  border-radius: 1px;
+  padding: 3px;
+}
+
+#custom-notification.dnd-none,
+#custom-notification.dnd-notification {
+  color: #a89984;
+}

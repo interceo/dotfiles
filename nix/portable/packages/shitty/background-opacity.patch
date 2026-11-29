@@ -1,0 +1,477 @@
+diff --git a/README.md b/README.md
+index a2265f6a..ef8942d0 100644
+--- a/README.md
++++ b/README.md
+@@ -270,6 +270,11 @@ boldColors = false
+ color4 = "#3465a4"
+ ```
+ 
++On Wayland, set `backgroundOpacity = 0.75` or pass `-backgroundOpacity 0.75`
++to make the default background and window padding translucent. The range is
++`0.0` (transparent background) to `1.0` (opaque, the default). Text, selection,
++and cells with a different background color retain their normal contrast.
++
+ Send `SIGUSR1` to a running terminal to parse the same config sources again.
+ Command-line overrides are reapplied, and a valid result is published as one
+ new immutable snapshot; a syntax or value error leaves the current snapshot
+diff --git a/bin/pt/pretty.toml b/bin/pt/pretty.toml
+index 66231295..56d17e43 100644
+--- a/bin/pt/pretty.toml
++++ b/bin/pt/pretty.toml
+@@ -18,6 +18,9 @@ autoCopy = false
+ # CLI: -bg COLOR — Set the default background to a three- or six-digit RGB color.
+ bg = "#2e3440"
+ 
++# CLI: -backgroundOpacity OPACITY — Set default background opacity on Wayland, from 0.0 to 1.0.
++# backgroundOpacity = 1.0
++
+ # CLI: -boldColors / +boldColors — Use bright palette colors for bold text.
+ # Off by default: a themed palette expects bold to change only the
+ # weight, and the bright row often diverges from its normal partner.
+diff --git a/bin/st/shitty.toml b/bin/st/shitty.toml
+index 40c9ea19..ae12eaf7 100644
+--- a/bin/st/shitty.toml
++++ b/bin/st/shitty.toml
+@@ -18,6 +18,9 @@ autoCopy = false
+ # CLI: -bg COLOR — Set the default background to a three- or six-digit RGB color.
+ bg = "#2e3440"
+ 
++# CLI: -backgroundOpacity OPACITY — Set default background opacity on Wayland, from 0.0 to 1.0.
++# backgroundOpacity = 1.0
++
+ # CLI: -boldColors / +boldColors — Use bright palette colors for bold text.
+ # Off by default: a themed palette expects bold to change only the
+ # weight, and the bright row often diverges from its normal partner.
+diff --git a/lib/shitty/generate_render_shaders.py b/lib/shitty/generate_render_shaders.py
+index 8caf6912..3aa6694b 100644
+--- a/lib/shitty/generate_render_shaders.py
++++ b/lib/shitty/generate_render_shaders.py
+@@ -35,7 +35,7 @@ FLOAT_DECLARATIONS = {
+ 
+ 
+ def float_store(expression: str) -> str:
+-    return f"   imageStore (outputImage, position, vec4 ({expression}, 1.0));"
++    return f"   imageStore (outputImage, position, vec4 ({expression}, opacity));"
+ 
+ 
+ SRGB_DECODE = """mix (
+@@ -48,7 +48,7 @@ def packed16_store(
+     scales: str, red: str, green: str, blue: str, alpha: str
+ ) -> str:
+     return "\n".join([
+-        "   uvec4 value = uvec4 (round (clamp (vec4 (color, 1.0), 0.0, 1.0) *",
++        "   uvec4 value = uvec4 (round (clamp (vec4 (color, opacity), 0.0, 1.0) *",
+         f"                               vec4 ({scales})));",
+         f"   uint packed = ({red}) | ({green}) | ({blue}) | ({alpha});",
+         "   imageStore (outputImage, position, uvec4 (packed, 0u, 0u, 0u));",
+diff --git a/lib/shitty/options.cpp b/lib/shitty/options.cpp
+index d373631c..4fc380d3 100644
+--- a/lib/shitty/options.cpp
++++ b/lib/shitty/options.cpp
+@@ -81,6 +81,7 @@ namespace {
+ 
+         {"altScroll", OptionKind::NoArg, "true", "false", "Alternate scroll mode"},
+         {"autoCopy", OptionKind::NoArg, "true", "false", "Sync primary to clipboard"},
++        {"backgroundOpacity", OptionKind::SepArg, nullptr, "1.0", "Default background opacity on Wayland (0.0..1.0)"},
+         {"bg", OptionKind::SepArg, nullptr, "#000", "Background color"},
+         {"boldColors", OptionKind::NoArg, "true", "false", "Brighten bold text's palette colors"},
+         {"border", OptionKind::SepArg, nullptr, defaultBorder, "Border width in pixels"},
+@@ -1144,6 +1145,13 @@ void OptionsParser::parse() {
+     handlePrintOpts();
+     try {
+         getBorder(border);
++        StringView opacityOption;
++        get("backgroundOpacity", opacityOption);
++        double opacity = 0.0;
++        if (!parseF64(opacityOption.stripSpace(), opacity) || !(opacity >= 0.0 && opacity <= 1.0)) {
++            raiseError(StringView(u8"-backgroundOpacity: expected a number within 0.0..1.0"));
++        }
++        backgroundOpacity = (float)(opacity);
+         getSaveLines(vt.saveLines);
+         getUnicodeWidths(vt.widths);
+         if (fontnames.empty()) {
+diff --git a/lib/shitty/options.h b/lib/shitty/options.h
+index ec896932..85cb7d85 100644
+--- a/lib/shitty/options.h
++++ b/lib/shitty/options.h
+@@ -64,6 +64,7 @@ struct Options {
+     // subpixel glyph placement, the value scaling the stem darkening.
+     i8 soft = -1;
+     u16 border = 0;
++    float backgroundOpacity = 1.0f;
+     u16 nCols = 0;
+     u16 nRows = 0;
+     stl::Vector<stl::StringView> fontnames;
+diff --git a/lib/shitty/options_ut.cpp b/lib/shitty/options_ut.cpp
+index 8fe3b250..57eb2ee7 100644
+--- a/lib/shitty/options_ut.cpp
++++ b/lib/shitty/options_ut.cpp
+@@ -41,6 +41,33 @@ namespace {
+ }
+ 
+ STD_TEST_SUITE(Options) {
++    STD_TEST(BackgroundOpacity) {
++        auto pool = ObjPool::fromMemory();
++        Buffer config = writeTempConfig(StringView(u8"backgroundOpacity = 0.75\n"));
++        char program[] = "st";
++        char configOption[] = "-config";
++        char emptyConfig[] = "/dev/null";
++        char opacityOption[] = "-backgroundOpacity";
++        char zero[] = "0";
++        char nan[] = "nan";
++        char* defaults[] = {program, configOption, emptyConfig, nullptr};
++        char* configured[] = {program, configOption, config.cStr(), nullptr};
++        char* overridden[] = {program, configOption, config.cStr(), opacityOption, zero, nullptr};
++        char* invalid[] = {program, configOption, config.cStr(), opacityOption, nan, nullptr};
++
++        STD_INSIST(Options::create(*pool, *Brand::generic(), defaults, 3)->backgroundOpacity == 1.0f);
++        STD_INSIST(Options::create(*pool, *Brand::generic(), configured, 3)->backgroundOpacity == 0.75f);
++        STD_INSIST(Options::create(*pool, *Brand::generic(), overridden, 5)->backgroundOpacity == 0.0f);
++        bool rejected = false;
++        try {
++            Options::create(*pool, *Brand::generic(), invalid, 5, OptionsLoad::Reload);
++        } catch (...) {
++            rejected = true;
++        }
++        STD_INSIST(rejected);
++        unlink(config.cStr());
++    }
++
+     STD_TEST(CursorKeepSelectionFgFlag) {
+         auto pool = ObjPool::fromMemory();
+         char program[] = "st";
+diff --git a/lib/shitty/render.comp b/lib/shitty/render.comp
+index 53245716..21bdf0ff 100644
+--- a/lib/shitty/render.comp
++++ b/lib/shitty/render.comp
+@@ -78,6 +78,8 @@ layout (push_constant) uniform PushConstants
+    uint hoveredLinkEnd;
+    uint updateCount;
+    uint cursorKeepSelectionFg;
++   uint defaultBackground;
++   float backgroundOpacity;
+ } parameters;
+ 
+ vec3 unpackColor (uint color)
+@@ -88,7 +90,7 @@ vec3 unpackColor (uint color)
+       float (bitfieldExtract (color, 16, 8))) / 255.0;
+ }
+ 
+-void storePixel (ivec2 position, vec3 color)
++void storePixel (ivec2 position, vec3 color, float opacity)
+ {
+    if (position.x < 0 || position.y < 0 ||
+        position.x >= int (parameters.outputWidth) ||
+@@ -97,6 +99,11 @@ void storePixel (ivec2 position, vec3 color)
+ @OUTPUT_STORE@
+ }
+ 
++void storePixel (ivec2 position, vec3 color)
++{
++   storePixel (position, color, 1.0);
++}
++
+ bool selectedCoordinate (ivec2 cellPosition)
+ {
+    if (parameters.rectangularSelection != 0)
+@@ -587,7 +594,8 @@ void main ()
+    vec3 cursor = unpackColor (parameters.cursorColor);
+    vec3 underlineColor = unpackColor (cell.underlineColor);
+ 
+-   if ((inverse != 0) != (parameters.screenReverseVideo != 0))
++   bool reversed = (inverse != 0) != (parameters.screenReverseVideo != 0);
++   if (reversed)
+    {
+       vec3 temporary = foreground;
+       foreground = background;
+@@ -633,7 +641,8 @@ void main ()
+                      cellPosition.y == parameters.cursorY;
+    cursorHere = cursorHere &&
+       (parameters.cursorBlink == 0 || parameters.blinkVisible != 0);
+-   if (cursorHere && parameters.cursorStyle == 1)
++   bool blockCursor = cursorHere && parameters.cursorStyle == 1;
++   if (blockCursor)
+    {
+       if (!(selectedCell || inverse != 0) || parameters.cursorKeepSelectionFg == 0)
+       {
+@@ -642,6 +651,12 @@ void main ()
+       background = cursor;
+    }
+ 
++   bool defaultBackground = cell.bg == parameters.defaultBackground &&
++                            !reversed && !selectedCell && !blockCursor;
++   float backgroundOpacity = defaultBackground ? parameters.backgroundOpacity : 1.0;
++   vec3 premultipliedBackground = background * backgroundOpacity;
++   bool glyphVisible = conceal == 0 && (blink == 0 || parameters.blinkVisible != 0);
++
+    uint cellWidth = parameters.glyphWidth;
+    ivec2 outputOrigin = ivec2 (
+       int (parameters.originX + globalPosition.x * parameters.glyphWidth),
+@@ -664,21 +679,21 @@ void main ()
+             codepoint, cell.strip, cell.stripStride, lineAttribute,
+             pixel, size, intrinsicColor);
+          vec3 color;
+-         if (intrinsicColor.a != 0.0 &&
+-             conceal == 0 &&
+-             (blink == 0 || parameters.blinkVisible != 0))
++         if (intrinsicColor.a != 0.0 && glyphVisible)
+          {
+             if (faint != 0)
+                intrinsicColor *= 0.5;
+-            color = intrinsicColor.rgb +
+-                    background * (1.0 - intrinsicColor.a);
++            color = intrinsicColor.rgb + premultipliedBackground * (1.0 - intrinsicColor.a);
++            coverage = intrinsicColor.a;
+          }
+          else
+          {
+-            color = foreground * coverage +
+-                    background * (1.0 - coverage);
++            if (!glyphVisible && backgroundOpacity < 1.0)
++               coverage = 0.0;
++            color = foreground * coverage + premultipliedBackground * (1.0 - coverage);
+          }
+-         storePixel (outputOrigin + pixel, color);
++         float opacity = backgroundOpacity + coverage * (1.0 - backgroundOpacity);
++         storePixel (outputOrigin + pixel, color, opacity);
+       }
+    }
+ 
+diff --git a/lib/shitty/render_metal.mm b/lib/shitty/render_metal.mm
+index aa33c972..934371ee 100644
+--- a/lib/shitty/render_metal.mm
++++ b/lib/shitty/render_metal.mm
+@@ -125,9 +125,11 @@ namespace {
+         u32 hoveredLinkEnd;
+         u32 updateCount;
+         u32 cursorKeepSelectionFg;
++        u32 defaultBackground;
++        float backgroundOpacity;
+     };
+ 
+-    static_assert(sizeof(PushConstants) == 120, "Metal push constant layout mismatch");
++    static_assert(sizeof(PushConstants) == 128, "Metal push constant layout mismatch");
+ 
+     struct PresentationState {
+         TerminalCursor cursor;
+@@ -695,6 +697,8 @@ bool MetalRendererImpl::draw() {
+         state.hoveredLinkEnd,
+         updateCount,
+         composer.opts->cursorKeepSelectionFg ? 1u : 0u,
++        0u,
++        1.0f,
+     };
+ 
+     // The spirv-cross assignment for this shader: push constants at
+diff --git a/lib/shitty/render_vk.cpp b/lib/shitty/render_vk.cpp
+index 2cbc0ac5..0bcd15c2 100644
+--- a/lib/shitty/render_vk.cpp
++++ b/lib/shitty/render_vk.cpp
+@@ -48,6 +48,7 @@
+ 
+ #include "render_spv.h"
+ 
++#include <math.h>
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <string.h>
+@@ -173,9 +174,11 @@ namespace {
+             u32 hoveredLinkEnd;
+             u32 updateCount;
+             u32 cursorKeepSelectionFg;
++            u32 defaultBackground;
++            float backgroundOpacity;
+         };
+ 
+-        static_assert(sizeof(PushConstants) == 120, "Vulkan push constant layout mismatch");
++        static_assert(sizeof(PushConstants) == 128, "Vulkan push constant layout mismatch");
+ 
+         // The strip arenas mirrored on the device; append-only between
+         // collections, so only the tail uploads each frame.
+@@ -208,6 +211,8 @@ namespace {
+             u64 outputGeneration = 0;
+             bool direct = false;
+             bool readback = false;
++            bool opacityRequested = false;
++            bool transparent = false;
+             // Without swapchain maintenance there is no presentation fence:
+             // destroy after this many further presented frames instead of
+             // piling retirees up to a device-wide wait.
+@@ -276,6 +281,7 @@ namespace {
+         TerminalCursor previousCursor;
+         Rect previousSelection;
+         Color clearBackground = composer.opts->vt.bg;
++        float backgroundOpacity = 1.0f;
+         u32 previousHoveredHyperlink = 0;
+         u32 previousHoveredLinkBegin = 0;
+         u32 previousHoveredLinkEnd = 0;
+@@ -310,7 +316,7 @@ namespace {
+         void createDescriptors();
+         void createPipelineLayout();
+         void selectPipeline(const GeneratedRenderShader& shader);
+-        PresentTarget selectPresentTarget(const VkSurfaceCapabilitiesKHR& capabilities, const Vector<VkSurfaceFormatKHR>& formats) const;
++        PresentTarget selectPresentTarget(const VkSurfaceCapabilitiesKHR& capabilities, const Vector<VkSurfaceFormatKHR>& formats, bool requireAlpha) const;
+         void createSwapchain(u32 width, u32 height);
+         bool tryCreateSwapchain(u32 width, u32 height);
+         void destroySwapchainResources(SwapchainResources& resources);
+@@ -467,6 +473,18 @@ namespace {
+         raiseError(StringView(u8"Vulkan surface has no composite alpha mode"));
+     }
+ 
++    static bool isSrgb8Format(VkFormat format) {
++        return format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
++    }
++
++    static bool isRgba8Format(VkFormat format) {
++        return isSrgb8Format(format) || format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_A8B8G8R8_UNORM_PACK32;
++    }
++
++    static float srgbToLinear(float color) {
++        return color <= 0.04045f ? color / 12.92f : powf((color + 0.055f) / 1.055f, 2.4f);
++    }
++
+ }
+ 
+ CallRendererFontChanged::CallRendererFontChanged(RendererImpl* renderer_)
+@@ -1137,11 +1155,14 @@ void RendererImpl::collectRetiredSwapchains(bool force) {
+     }
+ }
+ 
+-RendererImpl::PresentTarget RendererImpl::selectPresentTarget(const VkSurfaceCapabilitiesKHR& capabilities, const Vector<VkSurfaceFormatKHR>& formats) const {
++RendererImpl::PresentTarget RendererImpl::selectPresentTarget(const VkSurfaceCapabilitiesKHR& capabilities, const Vector<VkSurfaceFormatKHR>& formats, bool requireAlpha) const {
+     PresentTarget target;
+     const VkImageUsageFlags directUsage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+     if (!composer.opts->vulkanBlit && (capabilities.supportedUsageFlags & directUsage) == directUsage) {
+         for (const GeneratedRenderShader& candidate : generatedRenderShaders) {
++            if (requireAlpha && (!isRgba8Format(candidate.presentFormat) || candidate.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)) {
++                continue;
++            }
+             if ((candidate.flags & renderShaderMutableFormat) && !mutableSwapchainFormats) {
+                 continue;
+             }
+@@ -1167,6 +1188,9 @@ RendererImpl::PresentTarget RendererImpl::selectPresentTarget(const VkSurfaceCap
+     target.direct = target.shader != nullptr;
+     if (!target.direct) {
+         if (!(capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
++            if (requireAlpha) {
++                return target;
++            }
+             raiseError(StringView(u8"Vulkan surface supports neither storage output nor transfer destination"));
+         }
+         const VkFormat preferredFormats[] = {
+@@ -1190,7 +1214,7 @@ RendererImpl::PresentTarget RendererImpl::selectPresentTarget(const VkSurfaceCap
+                 break;
+             }
+         }
+-        if (target.format.format == VK_FORMAT_UNDEFINED) {
++        if (target.format.format == VK_FORMAT_UNDEFINED && !requireAlpha) {
+             raiseError(StringView(u8"Vulkan surface has no usable direct or blit format"));
+         }
+         target.shader = &fallbackRenderShader;
+@@ -1224,7 +1248,15 @@ void RendererImpl::createSwapchain(u32 width, u32 height) {
+     }
+     checkVk(vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, formats.mutData()), "vkGetPhysicalDeviceSurfaceFormatsKHR");
+ 
+-    const PresentTarget target = selectPresentTarget(capabilities, formats);
++    const bool opacityRequested = composer.opts->backgroundOpacity < 1.0f;
++    PresentTarget target;
++    if (opacityRequested && (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)) {
++        target = selectPresentTarget(capabilities, formats, true);
++    }
++    const bool transparent = target.format.format != VK_FORMAT_UNDEFINED;
++    if (!transparent) {
++        target = selectPresentTarget(capabilities, formats, false);
++    }
+     const VkSurfaceFormatKHR surfaceFormat = target.format;
+     const GeneratedRenderShader* const renderShader = target.shader;
+     const bool direct = target.direct;
+@@ -1274,7 +1306,7 @@ void RendererImpl::createSwapchain(u32 width, u32 height) {
+     }
+     createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+     createInfo.preTransform = capabilities.currentTransform;
+-    createInfo.compositeAlpha = selectCompositeAlpha(capabilities.supportedCompositeAlpha);
++    createInfo.compositeAlpha = transparent ? VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR : selectCompositeAlpha(capabilities.supportedCompositeAlpha);
+     createInfo.presentMode = presentMode;
+     createInfo.clipped = VK_TRUE;
+     createInfo.oldSwapchain = chain->swapchain;
+@@ -1296,6 +1328,8 @@ void RendererImpl::createSwapchain(u32 width, u32 height) {
+     SwapchainResources* const replacement = composer.smallObjects->make<SwapchainResources>();
+     replacement->format = surfaceFormat.format;
+     replacement->readback = readbackUsage;
++    replacement->opacityRequested = opacityRequested;
++    replacement->transparent = transparent;
+     replacement->storageViewFormat = renderShader->storageViewFormat;
+     replacement->extent = extent;
+     replacement->direct = direct;
+@@ -1306,7 +1340,7 @@ void RendererImpl::createSwapchain(u32 width, u32 height) {
+             // image would encode them a second time; giving the output
+             // image an sRGB format makes the blit's decode+encode cancel
+             // (and handles the channel order of BGRA targets).
+-            const bool srgbTarget = surfaceFormat.format == VK_FORMAT_R8G8B8A8_SRGB || surfaceFormat.format == VK_FORMAT_B8G8R8A8_SRGB;
++            const bool srgbTarget = isSrgb8Format(surfaceFormat.format);
+             const VkFormat outputFormat = srgbTarget ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+             replacement->output = createImage(width, height, 1, outputFormat, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false, VK_FORMAT_R8G8B8A8_UNORM);
+         }
+@@ -1348,7 +1382,7 @@ void RendererImpl::createSwapchain(u32 width, u32 height) {
+     chain = replacement;
+     renderExtent = {width, height};
+     if (composer.opts->vulkanInfo) {
+-        sysO << StringView(u8"Vulkan presentation: ") << StringView(direct ? u8"direct storage (" : u8"offscreen blit (") << StringView(renderShader->name) << StringView(u8")") << endL;
++        sysO << StringView(u8"Vulkan presentation: ") << StringView(direct ? u8"direct storage (" : u8"offscreen blit (") << StringView(renderShader->name) << StringView(transparent ? ", premultiplied alpha)" : ")") << endL;
+     }
+     retireSwapchain(previous);
+ }
+@@ -1748,11 +1782,18 @@ void RendererImpl::recordCommands(FrameResources& frame, u32 imageIndex, const P
+         imageBarrier(frame.commandBuffer, output, 1, initialized ? restingAccess : 0, VK_ACCESS_TRANSFER_WRITE_BIT, initialized ? restingLayout : VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, initialized ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+ 
+         VkClearColorValue clearColor{{
+-            clearBackground.red / 255.0f,
+-            clearBackground.green / 255.0f,
+-            clearBackground.blue / 255.0f,
+-            1.0f,
++            clearBackground.red / 255.0f * backgroundOpacity,
++            clearBackground.green / 255.0f * backgroundOpacity,
++            clearBackground.blue / 255.0f * backgroundOpacity,
++            backgroundOpacity,
+         }};
++        // Match the encoded bytes written by the shader through its UNORM
++        // view. Vulkan encodes the clear value when the image itself is sRGB.
++        if (isSrgb8Format(chain->format)) {
++            for (u32 channel = 0; channel < 3; ++channel) {
++                clearColor.float32[channel] = srgbToLinear(clearColor.float32[channel]);
++            }
++        }
+         const VkImageSubresourceRange outputRange = imageRange(1);
+         vkCmdClearColorImage(frame.commandBuffer, output, VK_IMAGE_LAYOUT_GENERAL, &clearColor, 1, &outputRange);
+ 
+@@ -1795,6 +1836,8 @@ void RendererImpl::recordCommands(FrameResources& frame, u32 imageIndex, const P
+             state.hoveredLinkEnd,
+             updateCount,
+             composer.opts->cursorKeepSelectionFg ? 1u : 0u,
++            clearBackground.packed(),
++            backgroundOpacity,
+         };
+         vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+         vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &frame.descriptorSet, 0, nullptr);
+@@ -2003,7 +2046,8 @@ bool RendererImpl::present(const TerminalUpdate& update) {
+     }
+ 
+     const bool wrongExtent = renderExtent.width != width || renderExtent.height != height;
+-    if ((chain->swapchain == VK_NULL_HANDLE || wrongExtent) && !tryCreateSwapchain(width, height)) {
++    const bool opacityModeChanged = chain->opacityRequested != (composer.opts->backgroundOpacity < 1.0f);
++    if ((chain->swapchain == VK_NULL_HANDLE || wrongExtent || opacityModeChanged) && !tryCreateSwapchain(width, height)) {
+         return false;
+     }
+     if (chain->swapchain == VK_NULL_HANDLE) {
+@@ -2073,8 +2117,10 @@ bool RendererImpl::present(const TerminalUpdate& update) {
+     const bool globalPresentationChanged = previousStateValid && (presentationState.screenReverse != update.screenReverse || !(presentationState.selectionForeground == update.selectionForeground) || !(presentationState.selectionBackground == update.selectionBackground) || presentationState.selectionColorMask != update.selectionColorMask);
+     // The padding follows the live default background (OSC 11); a change
+     // needs a full clear, not just cell repaints.
+-    const bool backgroundChanged = !(clearBackground == update.colors->defaultBackground);
++    const float opacity = chain->transparent ? composer.opts->backgroundOpacity : 1.0f;
++    const bool backgroundChanged = !(clearBackground == update.colors->defaultBackground) || backgroundOpacity != opacity;
+     clearBackground = update.colors->defaultBackground;
++    backgroundOpacity = opacity;
+     if (shapeChanged || !previousStateValid || globalPresentationChanged || backgroundChanged || stripsMoved) {
+         fullDamage();
+         if (shapeChanged || backgroundChanged) {

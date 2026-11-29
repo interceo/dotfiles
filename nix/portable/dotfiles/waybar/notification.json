@@ -1,0 +1,24 @@
+{
+  "custom/notification": {
+    "format": "{icon} {0}",
+    "return-type": "json",
+    "format-icons": {
+      "notification": "󱅫",
+      "none": "󰂜",
+      "dnd-notification": "󰂠",
+      "dnd-none": "󰪓",
+      "inhibited-notification": "󰂛",
+      "inhibited-none": "󰪑",
+      "dnd-inhibited-notification": "󰂛",
+      "dnd-inhibited-none": "󰪑"
+    },
+    "exec": "swaync-client --subscribe-waybar --skip-wait",
+    "restart-interval": 2,
+    "exec-on-event": false,
+    "on-click": "swaync-client --toggle-panel --skip-wait",
+    "on-click-right": "swaync-client --toggle-dnd --skip-wait",
+    "escape": true,
+    "tooltip": false,
+    "exec-if": "command -v swaync-client >/dev/null 2>&1"
+  }
+}

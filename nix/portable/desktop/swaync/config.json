@@ -1,0 +1,66 @@
+{
+  "ignore-gtk-theme": true,
+  "positionX": "right",
+  "positionY": "top",
+  "layer": "overlay",
+  "control-center-layer": "top",
+  "layer-shell": true,
+  "cssPriority": "user",
+  "control-center-margin-top": 8,
+  "control-center-margin-bottom": 8,
+  "control-center-margin-right": 8,
+  "control-center-margin-left": 8,
+  "control-center-width": 380,
+  "notification-window-width": 380,
+  "timeout": 10,
+  "timeout-low": 10,
+  "timeout-critical": 0,
+  "fit-to-screen": true,
+  "relative-timestamps": true,
+  "keyboard-shortcuts": true,
+  "notification-grouping": true,
+  "hide-on-clear": false,
+  "hide-on-action": true,
+  "text-empty": "Нет уведомлений",
+  "widgets": [
+    "title",
+    "dnd",
+    "notifications"
+  ],
+  "widget-config": {
+    "title": {
+      "text": "Уведомления",
+      "clear-all-button": true,
+      "button-text": "Очистить"
+    },
+    "dnd": {
+      "text": "Не беспокоить"
+    },
+    "notifications": {
+      "vexpand": true
+    }
+  },
+  "scripts": {
+    "remember-herdr": {
+      "app-name": "(?i)^herdr$",
+      "run-on": "receive",
+      "exec": "@focusNotification@ --remember-herdr"
+    },
+    "focus-herdr": {
+      "app-name": "(?i)^herdr$",
+      "run-on": "action",
+      "exec": "@focusNotification@ herdr"
+    },
+    "focus-telegram": {
+      "app-name": "(?i)^(telegram( ?desktop)?|org\\.telegram\\.desktop)$",
+      "run-on": "action",
+      "exec": "@focusNotification@ telegram"
+    },
+    "focus-firefox": {
+      "app-name": "(?i)^(firefox|mozilla firefox|org\\.mozilla\\.firefox)$",
+      "run-on": "action",
+      "exec": "@focusNotification@ firefox"
+    }
+  },
+  "notification-visibility": {}
+}

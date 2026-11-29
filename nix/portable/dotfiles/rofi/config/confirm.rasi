@@ -1,0 +1,65 @@
+@import "colors.rasi"
+
+* {
+    font: "Manrope Medium 14";
+    background-color: transparent;
+    text-color: @FG;
+}
+
+window {
+    width: 420px;
+    padding: 20px;
+    border: 2px;
+    border-radius: 12px;
+    border-color: @ACC;
+    background-color: @BG;
+    transparency: "real";
+    fullscreen: false;
+    location: center;
+    anchor: center;
+    x-offset: 0px;
+    y-offset: 0px;
+}
+
+mainbox {
+    children: [ "inputbar", "listview" ];
+    spacing: 16px;
+}
+
+inputbar {
+    children: [ "prompt" ];
+}
+
+prompt {
+    expand: true;
+    horizontal-align: 0.5;
+}
+
+listview {
+    lines: 1;
+    columns: 2;
+    layout: vertical;
+    fixed-height: true;
+    fixed-columns: true;
+    dynamic: false;
+    scrollbar: false;
+    spacing: 12px;
+}
+
+element {
+    padding: 12px;
+    border-radius: 8px;
+    background-color: @BG-A;
+    text-color: @FG;
+}
+
+element-text {
+    horizontal-align: 0.5;
+    vertical-align: 0.5;
+    text-color: inherit;
+}
+
+element selected.normal {
+    background-color: @ACC;
+    text-color: @BG;
+}

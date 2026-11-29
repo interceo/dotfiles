@@ -12,23 +12,21 @@
 
     oh-my-zsh = {
       enable = true;
-      theme = "agnoster";  # или robbyrussell, powerlevel10k и т.д.
+      theme = "eastwood";
       plugins = [
         "git"
         "docker"
         "sudo"        # двойной ESC добавляет sudo
         "history"
-        "direnv"
-        "z"           # быстрая навигация по директориям
       ];
     };
 
     shellAliases = {
       ll = "ls -la";
       # пересобрать систему из флейка
-      update = "sudo nixos-rebuild switch --flake /etc/nixos#nixos";
+      update = "sudo nixos-rebuild switch --flake path:/home/interceo/nixos#nixos";
       # подтянуть свежий nixos-unstable и пересобрать
-      upgrade = "sudo nix flake update --flake /etc/nixos && sudo nixos-rebuild switch --flake /etc/nixos#nixos";
+      upgrade = "sudo nix flake update nixpkgs nixpkgs-codex home-manager --flake path:/home/interceo/nixos && sudo nixos-rebuild switch --flake path:/home/interceo/nixos#nixos";
     };
 
     # бывш. initExtra; mkOrder 1000 = прежняя позиция, после compinit
