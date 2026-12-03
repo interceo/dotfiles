@@ -19,6 +19,7 @@ in {
         ./hyprland-noscreenshare.patch
         ./hyprland-scratch.patch
         ./hyprland-initial-csd.patch
+        ./hyprland-remote-scene.patch
       ];
     });
     portalPackage = hyprPkgs.xdg-desktop-portal-hyprland;

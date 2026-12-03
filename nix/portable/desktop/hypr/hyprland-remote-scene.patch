@@ -1,0 +1,2154 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ee86401..ab140d0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -566,6 +566,7 @@ protocolnew("${HYPRLAND_PROTOCOLS}/protocols" "hyprland-surface-v1" true)
+ protocolnew("${HYPRLAND_PROTOCOLS}/protocols" "hyprland-lock-notify-v1" true)
+ protocolnew("${HYPRLAND_PROTOCOLS}/protocols" "hyprland-toplevel-mapping-v1" true)
+ protocolnew("${HYPRLAND_PROTOCOLS}/protocols" "hyprland-workspace-image-capture-source-v1" true)
++protocolnew("protocols" "hyprland-remote-scene-v1" true)
+ 
+ protocolnew("staging/tearing-control" "tearing-control-v1" false)
+ protocolnew("staging/fractional-scale" "fractional-scale-v1" false)
+diff --git a/protocols/hyprland-remote-scene-v1.xml b/protocols/hyprland-remote-scene-v1.xml
+new file mode 100644
+index 0000000..862935c
+--- /dev/null
++++ b/protocols/hyprland-remote-scene-v1.xml
+@@ -0,0 +1,178 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="hyprland_remote_scene_v1">
++  <interface name="hyprland_remote_scene_v1" version="5">
++    <description summary="remote workspace metadata and scoped window sources">
++      Available to clients running under the compositor owner's UID. The compositor
++      must authorize the requested workspace and sharing before returning its content.
++      On the same connection, each request that enumerates state ends with done.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="list_workspaces"/>
++    <request name="snapshot">
++      <arg name="workspace" type="uint"/>
++    </request>
++    <request name="capture_window">
++      <description summary="create an image source scoped to one workspace">
++        The resulting ext_image_capture_source_v1 may be passed to
++        ext_image_copy_capture_manager_v1. A window that has left the scene, or
++        whose permission has changed, yields a stopped capture session. The
++        compositor rechecks authorization when copying pixels.
++      </description>
++      <arg name="source" type="new_id" interface="ext_image_capture_source_v1"/>
++      <arg name="workspace" type="uint"/>
++      <arg name="window" type="string" summary="stable ID from a window event"/>
++    </request>
++    <request name="place_window">
++      <description summary="position a viewer's own mapped local window">
++        Requires explicit receiver-side configuration. Coordinates are relative
++        to the source logical output and are mapped to the window's local output.
++        For a stack update, the viewer sends requests in back-to-front order.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="scene_width" type="uint"/>
++      <arg name="scene_height" type="uint"/>
++      <arg name="x" type="int"/>
++      <arg name="y" type="int"/>
++      <arg name="width" type="uint"/>
++      <arg name="height" type="uint"/>
++      <arg name="focused" type="uint"/>
++    </request>
++    <event name="workspace">
++      <arg name="id" type="uint"/>
++      <arg name="name" type="string"/>
++      <arg name="visible" type="uint"/>
++    </event>
++    <event name="scene">
++      <description summary="logical dimensions and output characteristics"/>
++      <arg name="width" type="uint"/>
++      <arg name="height" type="uint"/>
++      <arg name="scale" type="fixed"/>
++      <arg name="transform" type="uint" enum="wl_output.transform"/>
++    </event>
++    <event name="window">
++      <description summary="window state in back-to-front order">
++        Geometry is in monitor-relative logical coordinates and describes the
++        animation target. Clip is in the same coordinate system.
++      </description>
++      <arg name="id" type="string"/>
++      <arg name="app_id" type="string"/>
++      <arg name="title" type="string"/>
++      <arg name="x" type="int"/>
++      <arg name="y" type="int"/>
++      <arg name="width" type="uint"/>
++      <arg name="height" type="uint"/>
++      <arg name="clip_x" type="int"/>
++      <arg name="clip_y" type="int"/>
++      <arg name="clip_width" type="uint"/>
++      <arg name="clip_height" type="uint"/>
++      <arg name="focused" type="uint"/>
++    </event>
++    <enum name="status">
++      <entry name="ok" value="0"/>
++      <entry name="unavailable" value="1" summary="workspace permission, visibility or lock state prevents export"/>
++    </enum>
++    <event name="done">
++      <arg name="status" type="uint" enum="status"/>
++    </event>
++    <request name="watch_local_workspace" since="2">
++      <description summary="receive changes to the focused output's numbered workspace"/>
++    </request>
++    <request name="activate_workspace" since="2">
++      <description summary="select a permitted source workspace">
++        Existing visibility permits passive selection. Switching the source to a
++        different workspace requires the server's control permission. Zero releases
++        control and deselects the workspace.
++      </description>
++      <arg name="workspace" type="uint"/>
++    </request>
++    <event name="local_workspace" since="2">
++      <arg name="id" type="uint" summary="zero if inactive or unsupported"/>
++    </event>
++    <event name="activation" since="2">
++      <arg name="workspace" type="uint"/>
++      <arg name="status" type="uint" enum="status"/>
++    </event>
++    <enum name="input_kind">
++      <entry name="motion" value="1" summary="logical coordinates in 24.8 fixed point"/>
++      <entry name="key" value="2" summary="evdev key code and state"/>
++      <entry name="button" value="3" summary="evdev pointer button code and state"/>
++      <entry name="axis" value="4" summary="Wayland axis and delta in 24.8 fixed point"/>
++      <entry name="release" value="5" summary="release mask, bit 0 keyboard, bit 1 pointer"/>
++    </enum>
++    <request name="send_input" since="3">
++      <description summary="deliver scoped input to the compositor seat">
++        The resource must own control of the selected workspace. The compositor
++        resolves the input target and checks window and session policy again.
++      </description>
++      <arg name="workspace" type="uint"/>
++      <arg name="kind" type="uint" enum="input_kind"/>
++      <arg name="a" type="int"/>
++      <arg name="b" type="int"/>
++    </request>
++    <event name="control" since="3">
++      <arg name="workspace" type="uint"/>
++      <arg name="enabled" type="uint"/>
++    </event>
++    <enum name="surface_role">
++      <entry name="toplevel" value="0"/>
++      <entry name="subsurface" value="1"/>
++      <entry name="popup" value="2"/>
++    </enum>
++    <request name="capture_surface" since="4">
++      <description summary="create an image source for one exported surface">
++        The source exports the applied content of this surface, with buffer
++        scale, transform and viewport resolved, without descendants or window
++        decorations. The same workspace, owner and capture policy is checked
++        when creating the source and before every copy.
++      </description>
++      <arg name="source" type="new_id" interface="ext_image_capture_source_v1"/>
++      <arg name="workspace" type="uint"/>
++      <arg name="window" type="string"/>
++      <arg name="id" type="string"/>
++    </request>
++    <event name="surface" since="4">
++      <description summary="an applied surface in the current snapshot">
++        Surfaces are sent in back-to-front order within their window. The
++        parent may appear later in the same snapshot. An empty parent ID
++        identifies the window's root surface. Geometry and clip are relative
++        to the logical source output. An empty clip has zero width and height.
++        The content revision changes when applied pixels or their interpretation
++        change. Placement alone does not change it.
++      </description>
++      <arg name="window" type="string"/>
++      <arg name="id" type="string"/>
++      <arg name="parent" type="string"/>
++      <arg name="role" type="uint" enum="surface_role"/>
++      <arg name="revision" type="uint"/>
++      <arg name="x" type="int"/>
++      <arg name="y" type="int"/>
++      <arg name="width" type="uint"/>
++      <arg name="height" type="uint"/>
++      <arg name="clip_x" type="int"/>
++      <arg name="clip_y" type="int"/>
++      <arg name="clip_width" type="uint"/>
++      <arg name="clip_height" type="uint"/>
++    </event>
++    <request name="activate_workspace_for_output" since="5">
++      <description summary="match the dedicated headless output before activation">
++        The workspace must already belong to the configured headless output,
++        and the request must qualify for remote control. Pixel dimensions are
++        in display orientation. The scale uses the preferred_scale unit from
++        wp_fractional_scale_v1. The activation event reports the outcome.
++      </description>
++      <arg name="workspace" type="uint"/>
++      <arg name="pixel_width" type="uint"/>
++      <arg name="pixel_height" type="uint"/>
++      <arg name="scale" type="uint"/>
++    </request>
++    <event name="local_output" since="5">
++      <description summary="physical mode and fractional scale of the watched output">
++        Updated alongside local_workspace. All fields are zero if there is no
++        active output for the watched workspace.
++      </description>
++      <arg name="pixel_width" type="uint"/>
++      <arg name="pixel_height" type="uint"/>
++      <arg name="scale" type="uint"/>
++    </event>
++  </interface>
++</protocol>
+diff --git a/src/config/values/ConfigValues.cpp b/src/config/values/ConfigValues.cpp
+index de1c662..9dd87cf 100644
+--- a/src/config/values/ConfigValues.cpp
++++ b/src/config/values/ConfigValues.cpp
+@@ -738,6 +738,10 @@ std::vector<SP<IValue>> Values::getConfigValues() {
+         MS<Bool>("ecosystem:no_update_news", "disable the popup that shows up when you update hyprland to a new version.", false),
+         MS<Bool>("ecosystem:no_donation_nag", "disable the popup that shows up twice a year encouraging to donate.", false),
+         MS<Bool>("ecosystem:enforce_permissions", "whether to enable permission control.", false),
++        MS<String>("ecosystem:remote_workspaces", "Space-separated IDs of numbered workspaces available for remote access.", ""),
++        MS<Bool>("ecosystem:remote_control", "Allow one remote connection to activate permitted workspaces.", false),
++        MS<Bool>("ecosystem:remote_layout", "Allow remote viewers to position their own windows.", false),
++        MS<String>("ecosystem:remote_headless_output", "Named headless output whose mode can follow the remote viewer.", ""),
+ 
+         /*
+          * debug:
+diff --git a/src/desktop/view/Popup.cpp b/src/desktop/view/Popup.cpp
+index f41f5eb..7ca8878 100644
+--- a/src/desktop/view/Popup.cpp
++++ b/src/desktop/view/Popup.cpp
+@@ -267,8 +267,10 @@ void CPopup::onUnmap() {
+
+     m_lastSize = MAX_DAMAGE_SIZE;
+
+-    const auto SNAPSHOT           = g_pHyprRenderer->makeSnapshotFB(m_self);
+-    const auto WORKSPACE_SNAPSHOT = g_pHyprRenderer->makeSnapshotFB(m_self, Render::eSceneMode::WORKSPACE_WINDOWS);
++    const auto WINDOW_OWNER       = windowOwner();
++    const bool SNAPSHOT_ALLOWED   = !WINDOW_OWNER || !WINDOW_OWNER->isRemoteSceneWindow();
++    const auto SNAPSHOT           = SNAPSHOT_ALLOWED ? g_pHyprRenderer->makeSnapshotFB(m_self) : nullptr;
++    const auto WORKSPACE_SNAPSHOT = SNAPSHOT_ALLOWED ? g_pHyprRenderer->makeSnapshotFB(m_self, Render::eSceneMode::WORKSPACE_WINDOWS) : nullptr;
+     const auto SOURCEALPHA        = m_alpha.get(POPUP_ALPHA_FADE)->value();
+
+     m_alpha.get(POPUP_ALPHA_FADE)->setConfig(Config::animationTree()->getAnimationPropertyConfig("fadePopupsOut"));
+@@ -534,6 +536,10 @@ void CPopup::breadthfirst(std::function<void(SP<CPopup>, void*)> fn, void* data)
+     bfHelper(popups, fn, data);
+ }
+ 
++SP<CPopup> CPopup::parent() const {
++    return m_parent.lock();
++}
++
+ SP<CPopup> CPopup::popupHead() const {
+     auto head = m_self.lock();
+     while (head && head->m_parent)
+diff --git a/src/desktop/view/Popup.hpp b/src/desktop/view/Popup.hpp
+index 7a0645b..4846945 100644
+--- a/src/desktop/view/Popup.hpp
++++ b/src/desktop/view/Popup.hpp
+@@ -52,6 +52,7 @@ namespace Desktop::View {
+ 
+         SP<Desktop::View::CWLSurface>                             getT1Owner() const;
+         PHLWINDOW                                                 windowOwner() const;
++        SP<CPopup>                                                parent() const;
+         PHLLS                                                     layerOwner() const;
+         Vector2D                                                  coordsRelativeToParent() const;
+         Vector2D                                                  coordsGlobal() const;
+diff --git a/src/desktop/view/Subsurface.cpp b/src/desktop/view/Subsurface.cpp
+index 649b0ac..3731528 100644
+--- a/src/desktop/view/Subsurface.cpp
++++ b/src/desktop/view/Subsurface.cpp
+@@ -406,3 +406,11 @@ bool CSubsurface::cantLockCursor() const {
+ 
+     return false;
+ }
++
++PHLWINDOW CSubsurface::windowOwner() const {
++    if (m_windowParent)
++        return m_windowParent.lock();
++    if (m_popupParent)
++        return m_popupParent->windowOwner();
++    return m_parent ? m_parent->windowOwner() : nullptr;
++}
+diff --git a/src/desktop/view/Subsurface.hpp b/src/desktop/view/Subsurface.hpp
+index 6940696..251e84e 100644
+--- a/src/desktop/view/Subsurface.hpp
++++ b/src/desktop/view/Subsurface.hpp
+@@ -40,6 +40,7 @@ namespace Desktop::View {
+ 
+         Vector2D                       coordsRelativeToParent() const;
+         Vector2D                       coordsGlobal() const;
++        PHLWINDOW                      windowOwner() const;
+         size_t                         allChildrenCount() const;
+         size_t                         allMappedChildrenCount() const;
+ 
+diff --git a/src/desktop/view/window/Window.cpp b/src/desktop/view/window/Window.cpp
+index 7722fcb..af06614 100644
+--- a/src/desktop/view/window/Window.cpp
++++ b/src/desktop/view/window/Window.cpp
+@@ -1661,10 +1661,11 @@ void CWindow::unmapWindow() {
+             Fullscreen::controller()->setFullscreenMode(m_self.lock(), Fullscreen::FSMODE_NONE, Fullscreen::FSMODE_NONE);
+     }
+
+-    // Allow the renderer to catch the last frame.
++    // A remote scene can close because access was revoked. Do not retain its last frame.
++    const bool SNAPSHOT_ALLOWED = !isRemoteSceneWindow() && !m_ruleApplicator->noAnim().valueOrDefault();
+     const auto SNAPSHOT =
+-        g_pHyprRenderer->shouldRenderWindow(m_self.lock()) && !m_ruleApplicator->noAnim().valueOrDefault() ? g_pHyprRenderer->makeSnapshotFB(m_self.lock()) : nullptr;
+-    const auto WORKSPACE_SNAPSHOT = !m_ruleApplicator->noAnim().valueOrDefault() ? g_pHyprRenderer->makeSnapshotFB(m_self.lock(), Render::eSceneMode::WORKSPACE_WINDOWS) : nullptr;
++        SNAPSHOT_ALLOWED && g_pHyprRenderer->shouldRenderWindow(m_self.lock()) ? g_pHyprRenderer->makeSnapshotFB(m_self.lock()) : nullptr;
++    const auto WORKSPACE_SNAPSHOT = SNAPSHOT_ALLOWED ? g_pHyprRenderer->makeSnapshotFB(m_self.lock(), Render::eSceneMode::WORKSPACE_WINDOWS) : nullptr;
+
+     bool       wasLastWindow = WAS_FOCUSED;
+     PHLWINDOW  nextInGroup   = RESTORED_SWALLOW_WINDOW ? RESTORED_SWALLOW_WINDOW : [this] -> PHLWINDOW {
+diff --git a/src/desktop/view/window/Window.hpp b/src/desktop/view/window/Window.hpp
+index d0cf6bf..29f7d82 100644
+--- a/src/desktop/view/window/Window.hpp
++++ b/src/desktop/view/window/Window.hpp
+@@ -209,6 +209,8 @@ namespace Desktop::View {
+         void                       onMap();
+         void                       setHidden(bool hidden);
+         bool                       isHidden() const;
++        void                       markAsRemoteSceneWindow() { m_remoteSceneWindow = true; }
++        bool                       isRemoteSceneWindow() const { return m_remoteSceneWindow; }
+         bool                       shouldBlur() const;
+         bool                       shouldBlur(const Render::SWindowRenderPresentation& presentation) const;
+         bool                       isAllowedOverFullscreen() const;
+@@ -285,6 +287,7 @@ namespace Desktop::View {
+         bool        m_hidden    = false;
+         bool        m_suspended = false;
+         bool        m_isMapped  = false;
++        bool        m_remoteSceneWindow = false;
+         std::string m_lastWorkspaceAddress;
+         bool        m_lastWorkspaceSpecial = false;
+
+diff --git a/src/devices/IKeyboard.hpp b/src/devices/IKeyboard.hpp
+index e410755..ae940ff 100644
+--- a/src/devices/IKeyboard.hpp
++++ b/src/devices/IKeyboard.hpp
+@@ -17,6 +17,7 @@ class IKeyboard : public IHID {
+     virtual uint32_t   getCapabilities();
+     virtual eHIDType   getType();
+     virtual bool       isVirtual() const = 0;
++    virtual bool       applicationOnly() const { return false; }
+     virtual wl_client* getClient() {
+         return nullptr;
+     };
+diff --git a/src/managers/ProtocolManager.cpp b/src/managers/ProtocolManager.cpp
+index fc202e0..872db05 100644
+--- a/src/managers/ProtocolManager.cpp
++++ b/src/managers/ProtocolManager.cpp
+@@ -53,6 +53,7 @@
+ #include "../protocols/HyprlandSurface.hpp"
+ #include "../protocols/ImageCaptureSource.hpp"
+ #include "../protocols/ImageCopyCapture.hpp"
++#include "../protocols/RemoteScene.hpp"
+ #include "../protocols/BackgroundEffect.hpp"
+ #include "../protocols/core/Seat.hpp"
+ #include "../protocols/core/DataDevice.hpp"
+@@ -232,6 +233,7 @@ CProtocolManager::CProtocolManager() {
+     PROTO::toplevelExport     = makeUnique<CToplevelExportProtocol>(&hyprland_toplevel_export_manager_v1_interface, 2, "ToplevelExport");
+     PROTO::imageCaptureSource = makeUnique<CImageCaptureSourceProtocol>(); // ctor inits actual protos, output and toplevel
+     PROTO::imageCopyCapture   = makeUnique<CImageCopyCaptureProtocol>(&ext_image_copy_capture_manager_v1_interface, 1, "ImageCopyCapture");
++    PROTO::remoteScene        = makeUnique<CRemoteSceneProtocol>();
+ 
+     if (*PENABLECM)
+         PROTO::colorManagement = makeUnique<CColorManagementProtocol>(&wp_color_manager_v1_interface, *PCMV1_2 ? 3 : 1, "ColorManagement", *PDEBUGCM);
+@@ -337,6 +339,7 @@ CProtocolManager::~CProtocolManager() {
+     PROTO::xdgForeignExporter.reset();
+     PROTO::xdgForeignImporter.reset();
+     PROTO::commitTiming.reset();
++    PROTO::remoteScene.reset();
+     PROTO::imageCaptureSource.reset();
+     PROTO::backgroundEffect.reset();
+ 
+diff --git a/src/managers/input/InputManager.cpp b/src/managers/input/InputManager.cpp
+index b39f439..31df4a7 100644
+--- a/src/managers/input/InputManager.cpp
++++ b/src/managers/input/InputManager.cpp
+@@ -28,6 +28,7 @@
+ #include "../../protocols/core/DataDevice.hpp"
+ #include "../../protocols/core/Compositor.hpp"
+ #include "../../protocols/InputCapture.hpp"
++#include "../../protocols/RemoteScene.hpp"
+ #include "../../hotkeys/Manager.hpp"
+ 
+ #include "../../devices/Mouse.hpp"
+@@ -128,6 +129,8 @@ CInputManager::~CInputManager() {
+ }
+ 
+ void CInputManager::onMouseMoved(IPointer::SMotionEvent e) {
++    if (PROTO::remoteScene && e.device && !e.device->isVirtual())
++        PROTO::remoteScene->revokeControl();
+     static auto PNOACCEL = CConfigValue<Config::INTEGER>("input:force_no_accel");
+ 
+     Vector2D    delta   = e.delta;
+@@ -174,6 +177,9 @@ void CInputManager::onMouseMoved(IPointer::SMotionEvent e) {
+ }
+ 
+ void CInputManager::onMouseWarp(IPointer::SMotionAbsoluteEvent e) {
++    const auto pointer = dynamicPointerCast<IPointer>(e.device);
++    if (PROTO::remoteScene && e.device && (!pointer || !pointer->isVirtual()))
++        PROTO::remoteScene->revokeControl();
+     if (e.mouse)
+         recheckMouseWarpOnMouseInput();
+ 
+@@ -246,11 +252,23 @@ void CInputManager::sendMotionEventsToFocused() {
+     g_pSeatManager->setPointerFocus(surface, local);
+ }
+ 
+-void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, std::optional<Vector2D> overridePos, bool pointerOnly) {
++void CInputManager::remotePointerMotion(uint32_t time, const Vector2D& position,
++                                        const std::function<bool(const SP<CWLSurfaceResource>&)>& allowed) {
++    Pointer::mgr()->warpTo(position);
++    mouseMoveUnified(time, false, false, std::nullopt, true, &allowed);
++}
++
++void CInputManager::forgetRemoteKey(uint32_t key) {
++    if (!shareKeyFromAllKBs(key, false))
++        std::erase(m_pressed, key);
++}
++
++void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, std::optional<Vector2D> overridePos, bool pointerOnly,
++                                    const std::function<bool(const SP<CWLSurfaceResource>&)>* remoteAllowed) {
+     if (!pointerOnly)
+         m_lastInputMouse = mouse;
+ 
+-    if (g_pCompositor->m_isShuttingDown)
++    if (g_pCompositor->m_isShuttingDown || (remoteAllowed && g_pSessionLockManager->isSessionLocked()))
+         return;
+ 
+     Vector2D const mouseCoords        = overridePos.value_or(getMouseCoordsInternal());
+@@ -599,6 +617,17 @@ void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, st
+     if (pFoundWindow && pFoundWindow->backend().isX11()) // for x11 force scale zero
+         surfaceLocal = pFoundWindow->backend().surfaceLocalToBuffer(surfaceLocal);
+ 
++    if (remoteAllowed) {
++        if (!(*remoteAllowed)(foundSurface)) {
++            g_pSeatManager->setPointerFocus(nullptr, {});
++            return;
++        }
++        g_pSeatManager->setPointerFocus(foundSurface, surfaceLocal);
++        g_pSeatManager->sendPointerMotion(time, surfaceLocal);
++        g_pSeatManager->sendPointerFrame();
++        return;
++    }
++
+     if (pointerOnly) {
+         g_pSeatManager->setPointerFocus(foundSurface, surfaceLocal);
+         return;
+@@ -718,6 +747,8 @@ void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, st
+ }
+ 
+ void CInputManager::onMouseButton(IPointer::SButtonEvent e, SP<IPointer> mouse) {
++    if (PROTO::remoteScene && mouse && !mouse->isVirtual())
++        PROTO::remoteScene->revokeControl();
+     Event::SCallbackInfo info;
+     Event::bus()->m_events.input.mouse.button.emit(e, info);
+     if (info.cancelled)
+@@ -966,6 +997,8 @@ void CInputManager::processMouseDownKill(const IPointer::SButtonEvent& e) {
+ }
+ 
+ void CInputManager::onMouseWheel(IPointer::SAxisEvent e, SP<IPointer> pointer) {
++    if (PROTO::remoteScene && pointer && !pointer->isVirtual())
++        PROTO::remoteScene->revokeControl();
+     static auto POFFWINDOWAXIS        = CConfigValue<Config::INTEGER>("input:off_window_axis_events");
+     static auto PINPUTSCROLLFACTOR    = CConfigValue<Config::FLOAT>("input:scroll_factor");
+     static auto PTOUCHPADSCROLLFACTOR = CConfigValue<Config::FLOAT>("input:touchpad:scroll_factor");
+@@ -1701,8 +1734,10 @@ uint32_t CInputManager::hyprlandModsToXkb(SP<IKeyboard> relative, Input::Modifie
+ void CInputManager::onKeyboardKey(const IKeyboard::SKeyEvent& event, SP<IKeyboard> pKeyboard) {
+     if (!pKeyboard->m_enabled || !pKeyboard->m_allowed)
+         return;
++    if (PROTO::remoteScene && !pKeyboard->isVirtual())
++        PROTO::remoteScene->revokeControl();
+ 
+-    const bool           DISALLOWACTION = pKeyboard->isVirtual() && shouldIgnoreVirtualKeyboard(pKeyboard);
++    const bool           DISALLOWACTION = pKeyboard->applicationOnly() || (pKeyboard->isVirtual() && shouldIgnoreVirtualKeyboard(pKeyboard));
+ 
+     const auto           IME    = m_relay.m_inputMethod.lock();
+     const bool           HASIME = IME && IME->hasGrab();
+@@ -1775,7 +1810,7 @@ void CInputManager::onKeyboardMod(SP<IKeyboard> pKeyboard) {
+     if (!pKeyboard->m_enabled)
+         return;
+ 
+-    const bool DISALLOWACTION = pKeyboard->isVirtual() && shouldIgnoreVirtualKeyboard(pKeyboard);
++    const bool DISALLOWACTION = pKeyboard->applicationOnly() || (pKeyboard->isVirtual() && shouldIgnoreVirtualKeyboard(pKeyboard));
+ 
+     const auto IME               = m_relay.m_inputMethod.lock();
+     const bool HASIME            = IME && IME->hasGrab();
+diff --git a/src/managers/input/InputManager.hpp b/src/managers/input/InputManager.hpp
+index 225e286..32cc2ad 100644
+--- a/src/managers/input/InputManager.hpp
++++ b/src/managers/input/InputManager.hpp
+@@ -112,6 +112,9 @@ class CInputManager {
+     void               onKeyboardKey(const IKeyboard::SKeyEvent&, SP<IKeyboard>);
+     void               onMouseFrame();
+     void               onKeyboardMod(SP<IKeyboard>);
++    void               remotePointerMotion(uint32_t time, const Vector2D& position,
++                                           const std::function<bool(const SP<CWLSurfaceResource>&)>& allowed);
++    void               forgetRemoteKey(uint32_t key);
+ 
+     void               newKeyboard(SP<IKeyboard>);
+     void               newKeyboard(SP<Aquamarine::IKeyboard>);
+@@ -271,7 +274,8 @@ class CInputManager {
+ 
+     uint32_t           m_capabilities = 0;
+ 
+-    void               mouseMoveUnified(uint32_t, bool refocus = false, bool mouse = false, std::optional<Vector2D> overridePos = std::nullopt, bool pointerOnly = false);
++    void               mouseMoveUnified(uint32_t, bool refocus = false, bool mouse = false, std::optional<Vector2D> overridePos = std::nullopt, bool pointerOnly = false,
++                                        const std::function<bool(const SP<CWLSurfaceResource>&)>* remoteAllowed = nullptr);
+     void               recheckMouseWarpOnMouseInput();
+ 
+     SP<CTabletTool>    ensureTabletToolPresent(SP<Aquamarine::ITabletTool>);
+diff --git a/src/managers/screenshare/ScreenshareFrame.cpp b/src/managers/screenshare/ScreenshareFrame.cpp
+index a0b5aa7..41157a9 100644
+--- a/src/managers/screenshare/ScreenshareFrame.cpp
++++ b/src/managers/screenshare/ScreenshareFrame.cpp
+@@ -99,6 +99,16 @@ eScreenshareError CScreenshareFrame::share(SP<IHLBuffer> buffer, const CRegion&
+         return ERROR_NO_BUFFER;
+     }
+ 
++    if (m_session->m_exportGuard) {
++        if (!m_session->m_exportGuard()) {
++            m_session->stop();
++            return ERROR_STOPPED;
++        }
++        // Scoped copies are synchronous so completion cannot cross revocation.
++        if (!buffer->shm().success)
++            return ERROR_BUFFER_FORMAT;
++    }
++
+     if UNLIKELY (m_bufferSize != m_session->bufferSize()) {
+         LOG(Log::ERR, "Client requested sharing with stale buffer constraints");
+         return ERROR_BUFFER_SIZE;
+@@ -160,6 +170,11 @@ void CScreenshareFrame::copy() {
+     if (g_pHyprRenderer->context().active() || done() || m_copyInFlight)
+         return;
+ 
++    if (m_session->m_exportGuard && !m_session->m_exportGuard()) {
++        m_session->stop();
++        return;
++    }
++
+     // tell client to send presented timestamp
+     // TODO: is this right? this is right after we commit to aq, not when page flip happens..
+     m_callback(RESULT_TIMESTAMP);
+@@ -291,6 +306,34 @@ void CScreenshareFrame::renderWindow(Render::CRenderContext& ctx) {
+                                              Pointer::mgr()->untransformedPosition() - PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT), true, true);
+ }
+ 
++void CScreenshareFrame::renderSurface(Render::CRenderContext& ctx) {
++    const auto surface = m_session->m_surface.lock();
++    if (!surface || !surface->m_current.texture)
++        return;
++
++    const auto monitor = m_session->monitor();
++    const auto state = ctx.saveDrawState();
++    const auto feedback = ctx.m_blockSurfaceFeedback;
++    ctx.m_blockSurfaceFeedback = true;
++    ctx.m_data.renderingTransformedSource = true;
++    ctx.m_data.fbSize = m_bufferSize;
++    g_pHyprRenderer->setProjectionType(ctx, Render::RPT_EXPORT);
++    ctx.m_data.transformDamage = false;
++    g_pHyprRenderer->setViewport(0, 0, m_bufferSize.x, m_bufferSize.y);
++
++    const auto size = m_bufferSize / monitor->m_scale;
++    g_pHyprRenderer->draw(ctx, CSurfacePassElement::SRenderData{
++        .pMonitor = monitor,
++        .surface = surface,
++        .texture = surface->m_current.texture,
++        .w = size.x,
++        .h = size.y,
++        .squishOversized = false,
++        .isolated = true,
++    }, CRegion{0, 0, m_bufferSize.x, m_bufferSize.y});
++    ctx.m_blockSurfaceFeedback = feedback;
++}
++
+ void CScreenshareFrame::renderWorkspace(Render::CRenderContext& ctx) {
+     const auto WORKSPACE = m_session->m_workspace->workspace();
+     const auto MONITOR   = ctx.m_data.pMonitor.lock();
+@@ -336,6 +379,11 @@ void CScreenshareFrame::render(Render::CRenderContext& ctx) {
+         return;
+     }
+ 
++    if (m_session->m_surfaceOnly) {
++        renderSurface(ctx);
++        return;
++    }
++
+     if (m_session->m_tempFB && m_session->m_tempFB->isAllocated()) {
+         CBox texbox = {{}, m_bufferSize};
+         g_pHyprRenderer->draw(ctx, CTexPassElement::SRenderData{.tex = m_session->m_tempFB->getTexture(), .box = texbox}, texbox);
+diff --git a/src/managers/screenshare/ScreenshareManager.cpp b/src/managers/screenshare/ScreenshareManager.cpp
+index dc74b89..44715bd 100644
+--- a/src/managers/screenshare/ScreenshareManager.cpp
++++ b/src/managers/screenshare/ScreenshareManager.cpp
+@@ -77,13 +77,13 @@ UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLMO
+     return session;
+ }
+ 
+-UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLWINDOW window) {
++UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLWINDOW window, SP<CWLSurfaceResource> surface) {
+     if UNLIKELY (!window || !window->mapped()) {
+         LOG(Log::ERR, "Client requested sharing of window that is gone or not shareable!");
+         return nullptr;
+     }
+ 
+-    UP<CScreenshareSession> session = UP<CScreenshareSession>(new CScreenshareSession(window, client));
++    UP<CScreenshareSession> session = UP<CScreenshareSession>(new CScreenshareSession(window, client, surface));
+ 
+     session->m_self = session;
+     m_sessions.emplace_back(session);
+diff --git a/src/managers/screenshare/ScreenshareManager.hpp b/src/managers/screenshare/ScreenshareManager.hpp
+index fa1eabd..975a460 100644
+--- a/src/managers/screenshare/ScreenshareManager.hpp
++++ b/src/managers/screenshare/ScreenshareManager.hpp
+@@ -15,6 +15,7 @@ namespace Render {
+ // TODO: do screenshare damage
+ 
+ class CWLPointerResource;
++class CWLSurfaceResource;
+ 
+ namespace Screenshare {
+     class CWorkspaceCaptureSource;
+@@ -55,6 +56,7 @@ namespace Screenshare {
+         void                  stop();
+         bool                  isActive();
+         bool                  isStale();
++        void                  setExportGuard(std::function<bool()> guard);
+ 
+         // constraints
+         const std::vector<DRMFormat>& allowedFormats() const;
+@@ -69,7 +71,7 @@ namespace Screenshare {
+       private:
+         CScreenshareSession(PHLMONITOR monitor, wl_client* client);
+         CScreenshareSession(PHLMONITOR monitor, CBox captureRegion, wl_client* client);
+-        CScreenshareSession(PHLWINDOW window, wl_client* client);
++        CScreenshareSession(PHLWINDOW window, wl_client* client, SP<CWLSurfaceResource> surface = nullptr);
+         CScreenshareSession(SP<CWorkspaceCaptureSource> workspace, wl_client* client);
+ 
+         WP<CScreenshareSession>     m_self;
+@@ -79,10 +81,13 @@ namespace Screenshare {
+         PHLMONITORREF               m_monitor;
+         PHLWINDOWREF                m_window;
+         SP<CWorkspaceCaptureSource> m_workspace;
++        WP<CWLSurfaceResource>      m_surface;
++        bool                        m_surfaceOnly = false;
+         CBox                        m_captureBox = {}; // given capture area in logical coordinates (see xdg_output)
+ 
+         wl_client*                  m_client = nullptr;
+         std::string                 m_name   = "";
++        std::function<bool()>       m_exportGuard;
+ 
+         std::vector<DRMFormat>      m_formats;
+         Vector2D                    m_bufferSize = Vector2D(0, 0);
+@@ -98,6 +103,7 @@ namespace Screenshare {
+             CHyprSignalListener monitorDestroyed;
+             CHyprSignalListener monitorModeChanged;
+             CHyprSignalListener windowDestroyed;
++            CHyprSignalListener surfaceCommitted;
+             CHyprSignalListener windowSizeChanged;
+             CHyprSignalListener windowMonitorChanged;
+             CHyprSignalListener workspaceChanged;
+@@ -202,6 +208,7 @@ namespace Screenshare {
+         void renderMonitor(Render::CRenderContext& ctx);
+         void renderMonitorRegion(Render::CRenderContext& ctx);
+         void renderWindow(Render::CRenderContext& ctx);
++        void renderSurface(Render::CRenderContext& ctx);
+         void renderWorkspace(Render::CRenderContext& ctx);
+ 
+         void storeTempFB();
+@@ -231,7 +238,7 @@ namespace Screenshare {
+ 
+         UP<CScreenshareSession> newSession(wl_client* client, PHLMONITOR monitor);
+         UP<CScreenshareSession> newSession(wl_client* client, PHLMONITOR monitor, CBox captureRegion);
+-        UP<CScreenshareSession> newSession(wl_client* client, PHLWINDOW window);
++        UP<CScreenshareSession> newSession(wl_client* client, PHLWINDOW window, SP<CWLSurfaceResource> surface = nullptr);
+         UP<CScreenshareSession> newSession(wl_client* client, SP<CWorkspaceCaptureSource> workspace);
+ 
+         WP<CScreenshareSession> getManagedSession(wl_client* client, PHLMONITOR monitor);
+diff --git a/src/managers/screenshare/ScreenshareSession.cpp b/src/managers/screenshare/ScreenshareSession.cpp
+index a316081..786c3c7 100644
+--- a/src/managers/screenshare/ScreenshareSession.cpp
++++ b/src/managers/screenshare/ScreenshareSession.cpp
+@@ -6,6 +6,7 @@
+ #include "../../ipc/s2/S2.hpp"
+ #include "../eventLoop/EventLoopManager.hpp"
+ #include "../../event/EventBus.hpp"
++#include "../../protocols/core/Compositor.hpp"
+ 
+ using namespace Screenshare;
+ 
+@@ -16,10 +17,22 @@ CScreenshareSession::CScreenshareSession(PHLMONITOR monitor, wl_client* client)
+     init();
+ }
+ 
+-CScreenshareSession::CScreenshareSession(PHLWINDOW window, wl_client* client) : m_type(SHARE_WINDOW), m_window(window), m_client(client) {
++CScreenshareSession::CScreenshareSession(PHLWINDOW window, wl_client* client, SP<CWLSurfaceResource> surface) :
++    m_type(SHARE_WINDOW), m_window(window), m_surface(surface), m_surfaceOnly(bool(surface)), m_client(client) {
+     if UNLIKELY (!m_window)
+         return;
+ 
++    if (surface) {
++        m_listeners.surfaceCommitted = surface->m_events.commit.listen([this] {
++            if (m_stopped)
++                return;
++            const auto before = m_bufferSize;
++            calculateConstraints();
++            if (!m_stopped && before != m_bufferSize)
++                m_events.constraintsChanged.emit();
++        });
++    }
++
+     m_listeners.windowDestroyed      = m_window->m_events.unmap.listen([this]() { stop(); });
+     m_listeners.windowSizeChanged    = m_window->m_events.resize.listen([this]() {
+         calculateConstraints();
+@@ -100,6 +113,10 @@ bool CScreenshareSession::isStale() {
+     return m_stale;
+ }
+ 
++void CScreenshareSession::setExportGuard(std::function<bool()> guard) {
++    m_exportGuard = std::move(guard);
++}
++
+ void CScreenshareSession::init() {
+     const auto PMONITOR = monitor();
+     if (!PMONITOR) {
+@@ -171,7 +188,15 @@ void CScreenshareSession::calculateConstraints() {
+             m_name       = PMONITOR->m_name;
+             break;
+         case SHARE_WINDOW:
+-            m_bufferSize = (m_window->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * PMONITOR->m_scale).round();
++            if (m_surfaceOnly) {
++                if (!m_surface || m_surface->m_current.size.x <= 0 || m_surface->m_current.size.y <= 0) {
++                    stop();
++                    return;
++                }
++                m_formats = {DRM_FORMAT_ARGB8888};
++                m_bufferSize = (m_surface->m_current.size * PMONITOR->m_scale).round().clamp({1, 1}, {16384, 16384});
++            } else
++                m_bufferSize = (m_window->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * PMONITOR->m_scale).round();
+             m_name       = m_window->metadata().title();
+             break;
+         case SHARE_REGION:
+diff --git a/src/protocols/Fifo.cpp b/src/protocols/Fifo.cpp
+index dfda0ef..5d39314 100644
+--- a/src/protocols/Fifo.cpp
++++ b/src/protocols/Fifo.cpp
+@@ -71,7 +71,7 @@ CFifoResource::CFifoResource(UP<CWpFifoV1>&& resource_, SP<CWLSurfaceResource> s
+             const auto sub = dynamicPointerCast<CSubsurfaceRole>(m_surface->m_role);
+             if (sub) {
+                 const auto subsurface = sub->m_subsurface.lock();
+-                if (subsurface && subsurface->m_sync)
++                if (subsurface && subsurface->synchronizationRoot())
+                     return;
+             }
+         }
+diff --git a/src/protocols/ImageCaptureSource.cpp b/src/protocols/ImageCaptureSource.cpp
+index 0c3e0cd..ac119f5 100644
+--- a/src/protocols/ImageCaptureSource.cpp
++++ b/src/protocols/ImageCaptureSource.cpp
+@@ -198,6 +198,17 @@ SP<CImageCaptureSource> CImageCaptureSourceProtocol::sourceFromResource(wl_resou
+     return data && data->m_self ? data->m_self.lock() : nullptr;
+ }
+ 
++bool CImageCaptureSourceProtocol::createScopedWindowSource(wl_client* client, uint32_t id, PHLWINDOW window, std::function<bool()> guard, SP<CWLSurfaceResource> surface) {
++    const auto source = makeShared<CImageCaptureSource>(makeShared<CExtImageCaptureSourceV1>(client, 1, id), window);
++    if (!source->good())
++        return false;
++    source->m_self = source;
++    source->m_exportGuard = std::move(guard);
++    source->m_surface = surface;
++    m_sources.push_back(source);
++    return true;
++}
++
+ void CImageCaptureSourceProtocol::destroyResource(CExtOutputImageCaptureSourceManagerV1* resource) {
+     std::erase_if(m_outputManagers, [&](const auto& other) { return other.get() == resource; });
+ }
+diff --git a/src/protocols/ImageCaptureSource.hpp b/src/protocols/ImageCaptureSource.hpp
+index a0d7790..6ee912c 100644
+--- a/src/protocols/ImageCaptureSource.hpp
++++ b/src/protocols/ImageCaptureSource.hpp
+@@ -10,6 +10,7 @@
+ #include "hyprland-workspace-image-capture-source-v1.hpp"
+ 
+ class CImageCopyCaptureSession;
++class CWLSurfaceResource;
+ 
+ namespace Screenshare {
+     class CWorkspaceCaptureSource;
+@@ -34,9 +35,12 @@ class CImageCaptureSource {
+     PHLMONITORREF                            m_monitor;
+     PHLWINDOWREF                             m_window;
+     SP<Screenshare::CWorkspaceCaptureSource> m_workspace;
++    std::function<bool()>                    m_exportGuard;
++    WP<CWLSurfaceResource>                   m_surface;
+ 
+     friend class CImageCopyCaptureSession;
+     friend class CImageCopyCaptureCursorSession;
++    friend class CImageCaptureSourceProtocol;
+ };
+ 
+ class COutputImageCaptureSourceProtocol : public IWaylandProtocol {
+@@ -65,6 +69,7 @@ class CImageCaptureSourceProtocol {
+     CImageCaptureSourceProtocol();
+ 
+     SP<CImageCaptureSource> sourceFromResource(wl_resource* resource);
++    bool                    createScopedWindowSource(wl_client* client, uint32_t id, PHLWINDOW window, std::function<bool()> guard, SP<CWLSurfaceResource> surface = nullptr);
+ 
+     void                    destroyResource(CExtOutputImageCaptureSourceManagerV1* resource);
+     void                    destroyResource(CExtForeignToplevelImageCaptureSourceManagerV1* resource);
+diff --git a/src/protocols/ImageCopyCapture.cpp b/src/protocols/ImageCopyCapture.cpp
+index 4b0f92a..54f6480 100644
+--- a/src/protocols/ImageCopyCapture.cpp
++++ b/src/protocols/ImageCopyCapture.cpp
+@@ -33,7 +33,14 @@ CImageCopyCaptureSession::CImageCopyCaptureSession(SP<CExtImageCopyCaptureSessio
+         m_frame = PFRAME;
+     });
+ 
+-    if (m_source->m_monitor)
++    if (m_source->m_exportGuard) {
++        m_paintCursor = false;
++        if (m_source->m_exportGuard() && m_source->m_window) {
++            m_session = Screenshare::mgr()->newSession(m_resource->client(), m_source->m_window.lock(), m_source->m_surface.lock());
++            if (m_session)
++                m_session->setExportGuard(m_source->m_exportGuard);
++        }
++    } else if (m_source->m_monitor)
+         m_session = Screenshare::mgr()->newSession(m_resource->client(), m_source->m_monitor.lock());
+     else if (m_source->m_window)
+         m_session = Screenshare::mgr()->newSession(m_resource->client(), m_source->m_window.lock());
+@@ -138,7 +145,7 @@ CImageCopyCaptureCursorSession::CImageCopyCaptureCursorSession(SP<CExtImageCopyC
+         });
+ 
+         // Workspace captures are a cursor-free placeholder for now.
+-        if (!m_source || m_source->m_workspace || (!m_source->m_monitor && !m_source->m_window)) {
++        if (!m_source || m_source->m_exportGuard || m_source->m_workspace || (!m_source->m_monitor && !m_source->m_window)) {
+             m_sessionResource->sendStopped();
+             return;
+         }
+diff --git a/src/protocols/RemoteScene.cpp b/src/protocols/RemoteScene.cpp
+new file mode 100644
+index 0000000..6282f4e
+--- /dev/null
++++ b/src/protocols/RemoteScene.cpp
+@@ -0,0 +1,556 @@
++#include "RemoteScene.hpp"
++
++#include "ImageCaptureSource.hpp"
++#include "InputCapture.hpp"
++#include "RemoteSceneInput.hpp"
++#include "core/Compositor.hpp"
++#include "core/Subcompositor.hpp"
++#include "../config/ConfigValue.hpp"
++#include "../config/shared/actions/ConfigActions.hpp"
++#include "../config/shared/monitor/MonitorRuleManager.hpp"
++#include "../desktop/state/FocusState.hpp"
++#include "../desktop/state/WindowState.hpp"
++#include "../desktop/view/Popup.hpp"
++#include "../desktop/view/WLSurface.hpp"
++#include "../desktop/view/window/Window.hpp"
++#include "../event/EventBus.hpp"
++#include "../layout/target/Target.hpp"
++#include "../managers/SessionLockManager.hpp"
++#include "../managers/fullscreen/FullscreenController.hpp"
++#include "../managers/permissions/DynamicPermissionManager.hpp"
++#include "../output/Monitor.hpp"
++#include "../render/scene/SceneSelection.hpp"
++#include "../state/WorkspaceState.hpp"
++#include "../workspace/HLWorkspace.hpp"
++
++#include <algorithm>
++#include <aquamarine/backend/Headless.hpp>
++#include <charconv>
++#include <cmath>
++#include <format>
++#include <ranges>
++#include <linux/input-event-codes.h>
++#include <unistd.h>
++#include <unordered_set>
++
++namespace {
++
++    std::string enabledWorkspaces() {
++        static const auto ALLOWED = CConfigValue<std::string>("ecosystem:remote_workspaces");
++        return *ALLOWED;
++    }
++
++    bool allowedWorkspace(std::string_view configured, uint32_t id) {
++        for (const auto number : configured | std::views::split(' ')) {
++            uint32_t   value = 0;
++            const auto token = std::string_view(number);
++            if (token.empty())
++                continue;
++            const auto end            = token.data() + token.size();
++            const auto [after, error] = std::from_chars(token.data(), end, value);
++            if (error == std::errc{} && after == end && value == id)
++                return true;
++        }
++        return false;
++    }
++
++    bool authorized(wl_client* client) {
++        return !g_pSessionLockManager->isSessionLocked() &&
++            g_pDynamicPermissionManager->clientPermissionMode(client, PERMISSION_TYPE_SCREENCOPY) == PERMISSION_RULE_ALLOW_MODE_ALLOW;
++    }
++
++    static bool layoutEnabled() {
++        static const auto LAYOUT = CConfigValue<Config::INTEGER>("ecosystem:remote_layout");
++        return *LAYOUT;
++    }
++
++    static bool controlEnabled() {
++        static const auto CONTROL = CConfigValue<Config::INTEGER>("ecosystem:remote_control");
++        return *CONTROL;
++    }
++
++    static void sendControl(CHyprlandRemoteSceneV1* resource, uint32_t workspace, bool enabled) {
++        if (resource->version() >= 3)
++            resource->sendControl(workspace, enabled);
++    }
++
++    PHLWORKSPACE findWorkspace(uint32_t id) {
++        for (const auto& candidate : State::Workspace::state()->workspaces()) {
++            if (candidate && candidate->numberedID() == id)
++                return candidate.lock();
++        }
++        return nullptr;
++    }
++
++    PHLWORKSPACE findAllowedWorkspace(uint32_t id) {
++        return allowedWorkspace(enabledWorkspaces(), id) ? findWorkspace(id) : nullptr;
++    }
++
++    bool visibleOnOutput(const PHLWORKSPACE& workspace, const PHLMONITOR& monitor) {
++        return workspace && monitor && monitor->m_activeWorkspace == workspace && !monitor->m_activeSpecialWorkspace;
++    }
++
++    bool allowedWindow(const PHLWORKSPACE& workspace, const PHLMONITOR& monitor, const PHLWINDOW& window) {
++        if (!window || window->m_ruleApplicator->noScreenShare().valueOrDefault())
++            return false;
++        if (!Render::sceneSelectsWindow(Render::eSceneMode::WORKSPACE_WINDOWS,
++                                        {
++                                            .mapped             = window->mapped(),
++                                            .hidden             = window->isHidden(),
++                                            .belongsToWorkspace = window->m_workspace == workspace,
++                                        }))
++            return false;
++        if (Fullscreen::controller()->hasFullscreen(workspace) && !Fullscreen::controller()->isFullscreen(window) &&
++            !(window->isFloating() && window->shouldRenderOverFullscreen()))
++            return false;
++        const auto viewport = monitor->logicalBox();
++        const auto geometry = window->geometricBox(Desktop::View::IGeometric::GEOMETRIC_GOAL).translate(-monitor->m_position).round();
++        return !geometry.intersection({0, 0, std::round(viewport.width), std::round(viewport.height)}).empty();
++    }
++
++    std::string windowID(const PHLWINDOW& window) {
++        return std::format("{:x}", window->metadata().stableID());
++    }
++
++    void sendWorkspaces(CHyprlandRemoteSceneV1* resource) {
++        const auto configured = enabledWorkspaces();
++        if (configured.empty()) {
++            resource->sendDone(HYPRLAND_REMOTE_SCENE_V1_STATUS_OK);
++            return;
++        }
++        if (!authorized(resource->client())) {
++            resource->sendDone(HYPRLAND_REMOTE_SCENE_V1_STATUS_UNAVAILABLE);
++            return;
++        }
++        for (const auto& candidate : State::Workspace::state()->workspaces()) {
++            if (!candidate)
++                continue;
++            const auto id = candidate->numberedID();
++            if (id && allowedWorkspace(configured, *id))
++                resource->sendWorkspace(*id, candidate->displayName().c_str(), visibleOnOutput(candidate.lock(), candidate->m_monitor.lock()));
++        }
++        resource->sendDone(HYPRLAND_REMOTE_SCENE_V1_STATUS_OK);
++    }
++
++    struct SSceneSurface {
++        SP<CWLSurfaceResource>           surface;
++        std::string                      parent;
++        hyprlandRemoteSceneV1SurfaceRole role;
++        CBox                             bounds;
++    };
++
++    std::string surfaceID(const SP<CWLSurfaceResource>& surface) {
++        return std::format("{:x}", surface->m_contentID);
++    }
++
++    bool exportableSurface(const SP<CWLSurfaceResource>& surface) {
++        return surface && surface->m_mapped && surface->m_current.texture && surface->m_current.size.x > 0 && surface->m_current.size.y > 0;
++    }
++
++    std::vector<SSceneSurface> sceneSurfaces(const PHLWINDOW& window, const PHLMONITOR& monitor) {
++        const auto root = window->wlSurface() ? window->wlSurface()->resource() : nullptr;
++        if (!exportableSurface(root))
++            return {};
++
++        constexpr size_t             MAX_SURFACES_PER_WINDOW = 128;
++        std::vector<SSceneSurface>   result;
++        std::unordered_set<uint64_t> seen;
++        const auto visit = [&](this const auto& visit, const SP<CWLSurfaceResource>& surface, std::string parent, hyprlandRemoteSceneV1SurfaceRole role, CBox bounds) -> void {
++            if (seen.size() >= MAX_SURFACES_PER_WINDOW || !exportableSurface(surface) || !seen.insert(surface->m_contentID).second)
++                return;
++
++            const auto collectChild = [&](const auto& placement) {
++                const auto child = placement.subsurface ? placement.subsurface->m_surface.lock() : nullptr;
++                if (exportableSurface(child))
++                    visit(child, surfaceID(surface), HYPRLAND_REMOTE_SCENE_V1_SURFACE_ROLE_SUBSURFACE, CBox{bounds.pos() + placement.offset, child->m_current.size}.round());
++            };
++            for (const auto& placement : surface->m_current.subsurfacePlacement) {
++                if (!placement.above)
++                    collectChild(placement);
++            }
++            result.push_back({surface, std::move(parent), role, bounds});
++            for (const auto& placement : surface->m_current.subsurfacePlacement) {
++                if (placement.above)
++                    collectChild(placement);
++            }
++        };
++
++        const auto geometry = window->geometricBox(Desktop::View::IGeometric::GEOMETRIC_GOAL).translate(-monitor->m_position).round();
++        visit(root, {}, HYPRLAND_REMOTE_SCENE_V1_SURFACE_ROLE_TOPLEVEL, geometry);
++
++        const auto head = window->popupHead();
++        if (!head)
++            return result;
++        head->breadthfirst(
++            [&](SP<Desktop::View::CPopup> popup, void*) {
++                if (!popup || !popup->mapped() || popup->inert() || !popup->wlSurface())
++                    return;
++                const auto surface       = popup->wlSurface()->resource();
++                const auto parent        = popup->parent();
++                const auto parentSurface = parent == head ? root : parent && parent->wlSurface() ? parent->wlSurface()->resource() : nullptr;
++                if (!exportableSurface(surface) || !parentSurface || !seen.contains(parentSurface->m_contentID))
++                    return;
++                visit(surface, surfaceID(parentSurface), HYPRLAND_REMOTE_SCENE_V1_SURFACE_ROLE_POPUP,
++                      CBox{geometry.pos() + popup->coordsRelativeToParent(), surface->m_current.size}.round());
++            },
++            nullptr);
++
++        return result;
++    }
++
++    void sendSurfaces(CHyprlandRemoteSceneV1* resource, const PHLWINDOW& window, const PHLMONITOR& monitor, const CBox& viewport) {
++        const auto id = windowID(window);
++        for (const auto& entry : sceneSurfaces(window, monitor)) {
++            const auto& b    = entry.bounds;
++            auto        clip = b.intersection({0, 0, viewport.width, viewport.height}).round();
++            if (clip.empty())
++                clip = {};
++            resource->sendSurface(id.c_str(), surfaceID(entry.surface).c_str(), entry.parent.c_str(), entry.role, entry.surface->m_contentRevision, b.x, b.y, b.width, b.height,
++                                  clip.x, clip.y, clip.width, clip.height);
++        }
++    }
++
++    void sendScene(CHyprlandRemoteSceneV1* resource, uint32_t id) {
++        const auto workspace = findAllowedWorkspace(id);
++        const auto monitor   = workspace ? workspace->m_monitor.lock() : nullptr;
++        if (!visibleOnOutput(workspace, monitor) || !authorized(resource->client())) {
++            resource->sendDone(HYPRLAND_REMOTE_SCENE_V1_STATUS_UNAVAILABLE);
++            return;
++        }
++
++        const auto viewport = monitor->logicalBox().round();
++        resource->sendScene(viewport.width, viewport.height, wl_fixed_from_double(monitor->m_scale), monitor->m_transform);
++        const auto             focused = Desktop::focusState()->window();
++        std::vector<PHLWINDOW> windows;
++        for (const auto& window : Desktop::windowState()->windows()) {
++            if (allowedWindow(workspace, monitor, window))
++                windows.push_back(window);
++        }
++
++        // Follow the workspace renderer's tiled, focused tiled, and floating passes.
++        const auto fullscreen = Fullscreen::controller()->hasFullscreen(workspace);
++        auto       plane      = [&](const PHLWINDOW& window) {
++            if (fullscreen)
++                return Fullscreen::controller()->isFullscreen(window) ? 0 : 1;
++            if (window->isFloating())
++                return 2;
++            return window == focused ? 1 : 0;
++        };
++        std::ranges::stable_sort(windows, {}, plane);
++        for (const auto& window : windows) {
++            const auto geometry = window->geometricBox(Desktop::View::IGeometric::GEOMETRIC_GOAL).translate(-monitor->m_position).round();
++            const auto clip     = geometry.intersection({0, 0, viewport.width, viewport.height}).round();
++            resource->sendWindow(windowID(window).c_str(), window->metadata().appID().c_str(), window->metadata().title().c_str(), geometry.x, geometry.y, geometry.width,
++                                 geometry.height, clip.x, clip.y, clip.width, clip.height, window == focused);
++            if (resource->version() >= 4)
++                sendSurfaces(resource, window, monitor, viewport);
++        }
++        resource->sendDone(HYPRLAND_REMOTE_SCENE_V1_STATUS_OK);
++    }
++
++    void createSource(CHyprlandRemoteSceneV1* resource, uint32_t newID, uint32_t workspaceID, const char* window) {
++        const auto workspace = findAllowedWorkspace(workspaceID);
++        const auto monitor   = workspace ? workspace->m_monitor.lock() : nullptr;
++        PHLWINDOW  selected;
++        if (visibleOnOutput(workspace, monitor) && authorized(resource->client())) {
++            for (const auto& candidate : Desktop::windowState()->windows()) {
++                if (windowID(candidate) == window && allowedWindow(workspace, monitor, candidate)) {
++                    selected = candidate;
++                    break;
++                }
++            }
++        }
++
++        auto canCopy = [client = resource->client(), workspaceID, workspace = PHLWORKSPACEREF(workspace), window = PHLWINDOWREF(selected)] {
++            const auto space  = workspace.lock();
++            const auto output = space ? space->m_monitor.lock() : nullptr;
++            return visibleOnOutput(space, output) && space->numberedID() == workspaceID && allowedWorkspace(enabledWorkspaces(), workspaceID) && authorized(client) &&
++                allowedWindow(space, output, window.lock());
++        };
++
++        if (!PROTO::imageCaptureSource->createScopedWindowSource(resource->client(), newID, selected, std::move(canCopy)))
++            resource->noMemory();
++    }
++
++    void createSurfaceSource(CHyprlandRemoteSceneV1* resource, uint32_t newID, uint32_t workspaceID, const char* windowIDString, const char* surfaceIDString) {
++        const auto             workspace = findAllowedWorkspace(workspaceID);
++        const auto             monitor   = workspace ? workspace->m_monitor.lock() : nullptr;
++        PHLWINDOW              selected;
++        SP<CWLSurfaceResource> surface;
++        if (visibleOnOutput(workspace, monitor) && authorized(resource->client())) {
++            for (const auto& window : Desktop::windowState()->windows()) {
++                if (!allowedWindow(workspace, monitor, window) || windowID(window) != windowIDString)
++                    continue;
++                for (const auto& entry : sceneSurfaces(window, monitor)) {
++                    if (surfaceID(entry.surface) == surfaceIDString) {
++                        selected = window;
++                        surface  = entry.surface;
++                        break;
++                    }
++                }
++                break;
++            }
++        }
++
++        auto canCopy = [client = resource->client(), workspaceID, workspace = PHLWORKSPACEREF(workspace), window = PHLWINDOWREF(selected),
++                        surface = WP<CWLSurfaceResource>(surface)] {
++            const auto space  = workspace.lock();
++            const auto output = space ? space->m_monitor.lock() : nullptr;
++            const auto owner  = window.lock();
++            const auto target = surface.lock();
++            if (!visibleOnOutput(space, output) || space->numberedID() != workspaceID || !allowedWorkspace(enabledWorkspaces(), workspaceID) || !authorized(client) ||
++                !allowedWindow(space, output, owner) || !exportableSurface(target))
++                return false;
++
++            return std::ranges::any_of(sceneSurfaces(owner, output), [&](const auto& entry) { return entry.surface == target; });
++        };
++        if (!PROTO::imageCaptureSource->createScopedWindowSource(resource->client(), newID, selected, std::move(canCopy), surface))
++            resource->noMemory();
++    }
++
++    void placeWindow(CHyprlandRemoteSceneV1* resource, wl_resource* surface, uint32_t sceneWidth, uint32_t sceneHeight, int32_t x, int32_t y, uint32_t width, uint32_t height,
++                     uint32_t focused) {
++        if (!layoutEnabled() || g_pSessionLockManager->isSessionLocked())
++            return;
++        constexpr int MAX_EXTENT = 32768;
++        if (!sceneWidth || !sceneHeight || sceneWidth > MAX_EXTENT || sceneHeight > MAX_EXTENT || !width || !height || width > MAX_EXTENT || height > MAX_EXTENT ||
++            x < -MAX_EXTENT || x > MAX_EXTENT || y < -MAX_EXTENT || y > MAX_EXTENT)
++            return;
++
++        const auto wlSurface = CWLSurfaceResource::fromResource(surface);
++        if (!wlSurface || wlSurface->client() != resource->client())
++            return;
++        const auto view   = Desktop::View::CWLSurface::fromResource(wlSurface);
++        const auto window = view ? Desktop::View::CWindow::fromView(view->view()) : nullptr;
++        if (!window || !window->mapped() || window->isHidden() || !window->wlSurface() || window->wlSurface()->resource() != wlSurface)
++            return;
++        const auto monitor = window->m_monitor.lock();
++        if (!visibleOnOutput(window->m_workspace, monitor))
++            return;
++
++        const auto scale    = monitor->m_size / Vector2D{sc<double>(sceneWidth), sc<double>(sceneHeight)};
++        const auto position = Vector2D{sc<double>(x), sc<double>(y)} * scale + monitor->m_position;
++        const auto size     = Vector2D{sc<double>(width), sc<double>(height)} * scale;
++        if (size.x > 4 * monitor->m_size.x || size.y > 4 * monitor->m_size.y)
++            return;
++        const auto box = CBox(position, size).round();
++        if (box.empty() || box.intersection(monitor->logicalBox()).empty())
++            return;
++
++        window->markAsRemoteSceneWindow();
++        Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_ENABLE, window);
++        if (window->geometricBox(Desktop::View::IGeometric::GEOMETRIC_GOAL) != box)
++            window->layoutTarget()->setPositionGlobal(box);
++        Desktop::windowState()->raise(window);
++        if (focused == 1 && Desktop::focusState()->window() != window)
++            Desktop::focusState()->rawWindowFocus(window, Desktop::FOCUS_REASON_OTHER);
++    }
++
++} // namespace
++
++CRemoteSceneProtocol::CRemoteSceneProtocol() : IWaylandProtocol(&hyprland_remote_scene_v1_interface, 5, "RemoteScene"), m_input(makeUnique<CRemoteSceneInput>()) {
++    m_workspace = Event::bus()->m_events.workspace.active.listen([this](PHLWORKSPACE) {
++        checkControl();
++        sendLocalWorkspace();
++    });
++    m_workspaceMoved = Event::bus()->m_events.workspace.moveToMonitor.listen([this](PHLWORKSPACE, PHLMONITOR) { sendLocalWorkspace(); });
++    m_monitor        = Event::bus()->m_events.monitor.focused.listen([this](PHLMONITOR monitor) { sendLocalWorkspace(monitor); });
++    m_monitorLayout = Event::bus()->m_events.monitor.layoutChanged.listen([this] { sendLocalWorkspace(); });
++    m_special   = Event::bus()->m_events.workspace.specialActive.listen([this](PHLWORKSPACE, PHLMONITOR) {
++        checkControl();
++        sendLocalWorkspace();
++    });
++    m_config    = Event::bus()->m_events.config.props_refreshed.listen([this](bool) { checkControl(); });
++}
++
++CRemoteSceneProtocol::~CRemoteSceneProtocol() = default;
++
++void CRemoteSceneProtocol::bindManager(wl_client* client, void*, uint32_t version, uint32_t id) {
++    uid_t uid = -1;
++    wl_client_get_credentials(client, nullptr, &uid, nullptr);
++    if (uid != geteuid()) {
++        wl_client_post_implementation_error(client, "remote scene requires the compositor owner's UID");
++        return;
++    }
++    const auto resource = makeShared<CHyprlandRemoteSceneV1>(client, version, id);
++    if (!resource->resource()) {
++        wl_client_post_no_memory(client);
++        return;
++    }
++    m_resources.push_back(resource);
++    resource->setDestroy([this](auto* resource) { destroyResource(resource); });
++    resource->setOnDestroy([this](auto* resource) { destroyResource(resource); });
++    resource->setListWorkspaces(sendWorkspaces);
++    resource->setSnapshot([this](auto* resource, uint32_t workspace) {
++        checkControl();
++        sendScene(resource, workspace);
++    });
++    resource->setCaptureWindow(createSource);
++    resource->setCaptureSurface(createSurfaceSource);
++    resource->setPlaceWindow(placeWindow);
++    resource->setActivateWorkspace([this](auto* resource, uint32_t workspace) { activateWorkspace(resource, workspace); });
++    resource->setActivateWorkspaceForOutput([this](auto* resource, uint32_t workspace, uint32_t width, uint32_t height, uint32_t scale) {
++        activateWorkspaceForOutput(resource, workspace, width, height, scale);
++    });
++    resource->setSendInput([this](auto* resource, uint32_t workspace, auto kind, int32_t a, int32_t b) { sendInput(resource, workspace, kind, a, b); });
++    resource->setWatchLocalWorkspace([this](auto* resource) {
++        m_localWatchers.insert(resource);
++        sendLocalWorkspace();
++    });
++}
++
++void CRemoteSceneProtocol::destroyResource(CHyprlandRemoteSceneV1* resource) {
++    if (m_controller == resource)
++        dropControl(false);
++    m_localWatchers.erase(resource);
++    m_revoked.erase(resource);
++    std::erase_if(m_resources, [&](const auto& other) { return other.get() == resource; });
++}
++
++void CRemoteSceneProtocol::sendLocalWorkspace() {
++    sendLocalWorkspace(Desktop::focusState()->monitor());
++}
++
++void CRemoteSceneProtocol::sendLocalWorkspace(PHLMONITOR monitor) {
++    if (m_localWatchers.empty())
++        return;
++    const auto workspace = monitor ? monitor->m_activeWorkspace : nullptr;
++    const auto id        = layoutEnabled() && visibleOnOutput(workspace, monitor) ? workspace->numberedID().value_or(0) : 0;
++    for (auto* resource : m_localWatchers) {
++        if (resource->version() >= 5)
++            resource->sendLocalOutput(id ? monitor->m_transformedSize.x : 0, id ? monitor->m_transformedSize.y : 0,
++                                      id ? std::round(monitor->m_scale * 120.0) : 0);
++        resource->sendLocalWorkspace(id);
++    }
++}
++
++void CRemoteSceneProtocol::activateWorkspaceForOutput(CHyprlandRemoteSceneV1* resource, uint32_t id, uint32_t width, uint32_t height, uint32_t scale) {
++    static const auto REMOTE_OUTPUT = CConfigValue<std::string>("ecosystem:remote_headless_output");
++    const auto reject = [&] {
++        if (m_controller == resource)
++            dropControl(true);
++        resource->sendActivation(id, HYPRLAND_REMOTE_SCENE_V1_STATUS_UNAVAILABLE);
++    };
++    const auto workspace = findAllowedWorkspace(id);
++    const auto monitor   = workspace ? workspace->m_monitor.lock() : nullptr;
++    if (!authorized(resource->client()) || !controlEnabled() || PROTO::inputCapture->isCaptured() || m_revoked.contains(resource) ||
++        (m_controller && m_controller != resource) ||
++        !monitor || !monitor->m_enabled || monitor->m_isUnsafeFallback || (*REMOTE_OUTPUT).empty() || monitor->m_name != *REMOTE_OUTPUT ||
++        monitor->m_output->getBackend()->type() != Aquamarine::AQ_BACKEND_HEADLESS || !width || !height || width > 4096 || height > 4096 ||
++        scale <= 12 || scale > std::min(width, height) * 120 || width * 120.0 / scale > 32768 || height * 120.0 / scale > 32768) {
++        reject();
++        return;
++    }
++
++    const auto pixels = Vector2D{sc<double>(width), sc<double>(height)};
++    if (monitor->m_transformedSize != pixels || std::round(monitor->m_scale * 120.0) != scale) {
++        auto rule         = Config::monitorRuleMgr()->get(monitor);
++        rule.m_name       = monitor->m_name;
++        rule.m_resolution = pixels;
++        rule.m_scale      = scale / 120.F;
++        rule.m_drmMode    = {};
++        rule.m_transform  = WL_OUTPUT_TRANSFORM_NORMAL;
++        Config::monitorRuleMgr()->add(std::move(rule));
++        Config::monitorRuleMgr()->ensureMonitorStatus();
++        if (monitor->m_transformedSize != pixels || std::round(monitor->m_scale * 120.0) != scale) {
++            reject();
++            return;
++        }
++    }
++    activateWorkspace(resource, id);
++}
++
++void CRemoteSceneProtocol::activateWorkspace(CHyprlandRemoteSceneV1* resource, uint32_t id) {
++    if (m_controller == resource && id != m_controlWorkspace)
++        dropControl(true);
++    if (id == 0) {
++        resource->sendActivation(id, HYPRLAND_REMOTE_SCENE_V1_STATUS_OK);
++        return;
++    }
++
++    const auto workspace = findAllowedWorkspace(id);
++    if (!workspace || !authorized(resource->client())) {
++        resource->sendActivation(id, HYPRLAND_REMOTE_SCENE_V1_STATUS_UNAVAILABLE);
++        return;
++    }
++    const bool canControl = controlEnabled() && !m_revoked.contains(resource) && (!m_controller || m_controller == resource);
++    if (!visibleOnOutput(workspace, workspace->m_monitor.lock())) {
++        if (!canControl || !Config::Actions::changeWorkspace(workspace) || !visibleOnOutput(workspace, workspace->m_monitor.lock())) {
++            resource->sendActivation(id, HYPRLAND_REMOTE_SCENE_V1_STATUS_UNAVAILABLE);
++            return;
++        }
++    }
++    if (canControl) {
++        if (!m_lock)
++            m_lock = g_pSessionLockManager->m_events.lock.listen([this] { revokeControl(); });
++        m_controller       = resource;
++        m_controlWorkspace = id;
++    }
++    resource->sendActivation(id, HYPRLAND_REMOTE_SCENE_V1_STATUS_OK);
++    sendControl(resource, id, canControl);
++}
++
++void CRemoteSceneProtocol::revokeControl() {
++    if (!m_controller)
++        return;
++    m_revoked.insert(m_controller);
++    dropControl(true);
++}
++
++void CRemoteSceneProtocol::dropControl(bool notify) {
++    const auto controller = std::exchange(m_controller, nullptr);
++    const auto workspace  = std::exchange(m_controlWorkspace, 0);
++    m_input->release(3);
++    if (notify)
++        sendControl(controller, workspace, false);
++}
++
++void CRemoteSceneProtocol::checkControl() {
++    if (!m_controller)
++        return;
++    const auto workspace = findAllowedWorkspace(m_controlWorkspace);
++    const auto monitor   = workspace ? workspace->m_monitor.lock() : nullptr;
++    if (!controlEnabled() || !visibleOnOutput(workspace, monitor) || !authorized(m_controller->client()) || PROTO::inputCapture->isCaptured()) {
++        revokeControl();
++        return;
++    }
++    m_input->recheck([&](const auto& surface) { return allowedWindow(workspace, monitor, CRemoteSceneInput::windowOwner(surface)); });
++}
++
++void CRemoteSceneProtocol::sendInput(CHyprlandRemoteSceneV1* resource, uint32_t id, hyprlandRemoteSceneV1InputKind kind, int32_t a, int32_t b) {
++    if (m_controller != resource || m_controlWorkspace != id)
++        return;
++    checkControl();
++    if (m_controller != resource)
++        return;
++    const auto workspace = findWorkspace(id);
++    const auto monitor   = workspace->m_monitor.lock();
++    const auto allowed   = [&](const auto& surface) { return allowedWindow(workspace, monitor, CRemoteSceneInput::windowOwner(surface)); };
++    switch (kind) {
++        case HYPRLAND_REMOTE_SCENE_V1_INPUT_KIND_MOTION: {
++            const auto offset = Vector2D{wl_fixed_to_double(a), wl_fixed_to_double(b)};
++            if (offset.x >= 0 && offset.y >= 0 && offset.x < monitor->m_size.x && offset.y < monitor->m_size.y)
++                m_input->motion(monitor->m_position + offset, allowed);
++            else
++                m_input->release(2);
++            break;
++        }
++        case HYPRLAND_REMOTE_SCENE_V1_INPUT_KIND_KEY:
++            if (a > KEY_RESERVED && a <= KEY_MAX && (b == 0 || b == 1) &&
++                g_pDynamicPermissionManager->clientPermissionMode(resource->client(), PERMISSION_TYPE_KEYBOARD) == PERMISSION_RULE_ALLOW_MODE_ALLOW)
++                m_input->key(a, b, allowed);
++            break;
++        case HYPRLAND_REMOTE_SCENE_V1_INPUT_KIND_BUTTON:
++            if (a >= BTN_MOUSE && a <= BTN_TASK && (b == 0 || b == 1))
++                m_input->button(a, b, allowed);
++            break;
++        case HYPRLAND_REMOTE_SCENE_V1_INPUT_KIND_AXIS:
++            if ((a == WL_POINTER_AXIS_VERTICAL_SCROLL || a == WL_POINTER_AXIS_HORIZONTAL_SCROLL) && b >= -256000 && b <= 256000)
++                m_input->axis(a, wl_fixed_to_double(b), allowed);
++            break;
++        case HYPRLAND_REMOTE_SCENE_V1_INPUT_KIND_RELEASE:
++            if (a > 0 && a <= 3)
++                m_input->release(a);
++            break;
++    }
++}
+diff --git a/src/protocols/RemoteScene.hpp b/src/protocols/RemoteScene.hpp
+new file mode 100644
+index 0000000..0c56e4a
+--- /dev/null
++++ b/src/protocols/RemoteScene.hpp
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include "WaylandProtocol.hpp"
++#include "../desktop/DesktopTypes.hpp"
++#include "../helpers/signal/Signal.hpp"
++#include "hyprland-remote-scene-v1.hpp"
++#include <unordered_set>
++
++class CRemoteSceneInput;
++
++class CRemoteSceneProtocol : public IWaylandProtocol {
++  public:
++    CRemoteSceneProtocol();
++    ~CRemoteSceneProtocol() override;
++    void bindManager(wl_client* client, void* data, uint32_t version, uint32_t id) override;
++    void revokeControl();
++
++  private:
++    std::vector<SP<CHyprlandRemoteSceneV1>>     m_resources;
++    std::unordered_set<CHyprlandRemoteSceneV1*> m_localWatchers, m_revoked;
++    CHyprlandRemoteSceneV1*                     m_controller       = nullptr;
++    uint32_t                                    m_controlWorkspace = 0;
++    UP<CRemoteSceneInput>                       m_input;
++    CHyprSignalListener                         m_workspace, m_workspaceMoved, m_monitor, m_monitorLayout, m_special, m_lock, m_config;
++    void                                        destroyResource(CHyprlandRemoteSceneV1* resource);
++    void                                        sendLocalWorkspace();
++    void                                        sendLocalWorkspace(PHLMONITOR monitor);
++    void                                        activateWorkspace(CHyprlandRemoteSceneV1* resource, uint32_t id);
++    void                                        activateWorkspaceForOutput(CHyprlandRemoteSceneV1* resource, uint32_t id, uint32_t width, uint32_t height,
++                                                                            uint32_t scale);
++    void                                        dropControl(bool notify);
++    void                                        checkControl();
++    void                                        sendInput(CHyprlandRemoteSceneV1* resource, uint32_t workspace, hyprlandRemoteSceneV1InputKind kind, int32_t a, int32_t b);
++};
++
++namespace PROTO {
++    inline UP<CRemoteSceneProtocol> remoteScene;
++}
+diff --git a/src/protocols/RemoteSceneInput.cpp b/src/protocols/RemoteSceneInput.cpp
+new file mode 100644
+index 0000000..55fcb7c
+--- /dev/null
++++ b/src/protocols/RemoteSceneInput.cpp
+@@ -0,0 +1,186 @@
++#include "RemoteSceneInput.hpp"
++
++#include "../Compositor.hpp"
++#include "../desktop/state/FocusState.hpp"
++#include "../desktop/state/WindowState.hpp"
++#include "../desktop/view/Popup.hpp"
++#include "../desktop/view/Subsurface.hpp"
++#include "../desktop/view/WLSurface.hpp"
++#include "../desktop/view/window/Window.hpp"
++#include "../devices/IKeyboard.hpp"
++#include "../devices/IPointer.hpp"
++#include "../helpers/time/Time.hpp"
++#include "../managers/SeatManager.hpp"
++#include "../managers/input/InputManager.hpp"
++#include "../pointer/PointerManager.hpp"
++#include "../protocols/core/Compositor.hpp"
++
++class CRemoteSceneKeyboard final : public IKeyboard {
++  public:
++    CRemoteSceneKeyboard() {
++        m_deviceName = "hypr-remote-keyboard";
++    }
++
++    bool isVirtual() const override {
++        return true;
++    }
++
++    bool applicationOnly() const override {
++        return true;
++    }
++
++    SP<Aquamarine::IKeyboard> aq() override {
++        return nullptr;
++    }
++
++    void deliver(uint32_t key, bool pressed) {
++        if (!updatePressed(key, pressed) || !m_xkbState)
++            return;
++        updateXkbStateWithKey(key + 8, pressed);
++        m_keyboardEvents.key.emit({
++            .timeMs  = Time::millis(Time::steadyNow()),
++            .keycode = key,
++            .state   = pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED,
++        });
++    }
++
++    void forget(uint32_t key) {
++        updatePressed(key, false);
++        g_pInputManager->forgetRemoteKey(key);
++    }
++};
++
++class CRemoteScenePointer final : public IPointer {
++  public:
++    CRemoteScenePointer() {
++        m_deviceName = "hypr-remote-pointer";
++    }
++
++    bool isVirtual() const override {
++        return true;
++    }
++
++    SP<Aquamarine::IPointer> aq() override {
++        return nullptr;
++    }
++};
++
++PHLWINDOW CRemoteSceneInput::windowOwner(const SP<CWLSurfaceResource>& surface) {
++    const auto wlSurface = Desktop::View::CWLSurface::fromResource(surface);
++    const auto view      = wlSurface ? wlSurface->view() : nullptr;
++    if (!view)
++        return nullptr;
++    if (const auto window = Desktop::View::CWindow::fromView(view))
++        return window;
++    if (const auto popup = Desktop::View::CPopup::fromView(view))
++        return popup->windowOwner();
++    if (const auto subsurface = Desktop::View::CSubsurface::fromView(view))
++        return subsurface->windowOwner();
++    return nullptr;
++}
++
++void CRemoteSceneInput::ensurePointer() {
++    if (m_pointer)
++        return;
++    m_pointer         = makeShared<CRemoteScenePointer>();
++    m_pointer->m_self = m_pointer;
++    g_pInputManager->newMouse(m_pointer);
++}
++
++void CRemoteSceneInput::motion(const Vector2D& position, const FSurfaceCheck& allowed) {
++    ensurePointer();
++    const auto time = Time::millis(Time::steadyNow());
++    if (!m_buttons.empty() && allowed(m_pointerSurface.lock()) && g_pSeatManager->m_state.pointerFocus == m_pointerSurface) {
++        const auto surface = Desktop::View::CWLSurface::fromResource(m_pointerSurface.lock());
++        const auto box     = surface->getSurfaceBoxGlobal();
++        if (box) {
++            Pointer::mgr()->warpTo(position);
++            auto       local  = position - box->pos();
++            const auto window = windowOwner(m_pointerSurface.lock());
++            if (window && window->backend().isX11())
++                local = window->backend().surfaceLocalToBuffer(local);
++            g_pSeatManager->sendPointerMotion(time, local);
++            g_pSeatManager->sendPointerFrame();
++        }
++        return;
++    }
++    g_pInputManager->remotePointerMotion(time, position, allowed);
++    m_pointerSurface = g_pSeatManager->m_state.pointerFocus;
++}
++
++void CRemoteSceneInput::key(uint32_t key, bool pressed, const FSurfaceCheck& allowed) {
++    if (!m_keyboard && pressed && allowed(Desktop::focusState()->surface())) {
++        m_keyboard         = makeShared<CRemoteSceneKeyboard>();
++        m_keyboard->m_self = m_keyboard;
++        g_pInputManager->newKeyboard(m_keyboard);
++    }
++    const auto surface = g_pSeatManager->m_state.keyboardFocus.lock();
++    if (!m_keyboard || !m_keyboard->m_enabled || !m_keyboard->m_allowed || !allowed(surface))
++        return;
++    if (pressed ? !m_keys.insert(key).second : !m_keys.erase(key))
++        return;
++    m_keySurface = surface;
++    m_keyboard->deliver(key, pressed);
++}
++
++void CRemoteSceneInput::button(uint32_t button, bool pressed, const FSurfaceCheck& allowed) {
++    const auto surface = m_pointerSurface.lock();
++    if (!allowed(surface) || g_pSeatManager->m_state.pointerFocus != m_pointerSurface)
++        return;
++    if (pressed ? !m_buttons.insert(button).second : !m_buttons.erase(button))
++        return;
++    if (pressed) {
++        const auto window = windowOwner(surface);
++        if (Desktop::focusState()->window() != window) {
++            release(1);
++            Desktop::focusState()->rawWindowFocus(window, Desktop::FOCUS_REASON_CLICK);
++        }
++        Desktop::windowState()->raise(window);
++    }
++    const auto time = Time::millis(Time::steadyNow());
++    g_pSeatManager->sendPointerButton(time, button, pressed ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
++    g_pSeatManager->sendPointerFrame();
++}
++
++void CRemoteSceneInput::axis(uint32_t axis, double delta, const FSurfaceCheck& allowed) {
++    if (!allowed(m_pointerSurface.lock()) || g_pSeatManager->m_state.pointerFocus != m_pointerSurface)
++        return;
++    g_pSeatManager->sendPointerAxis(Time::millis(Time::steadyNow()), sc<wl_pointer_axis>(axis), delta, 0, 0, WL_POINTER_AXIS_SOURCE_CONTINUOUS,
++                                    WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
++    g_pSeatManager->sendPointerFrame();
++}
++
++void CRemoteSceneInput::release(uint32_t mask) {
++    if (!g_pInputManager || !g_pSeatManager || g_pCompositor->m_isShuttingDown)
++        return;
++    if ((mask & 1) && m_keyboard) {
++        const bool sameFocus = m_keySurface && g_pSeatManager->m_state.keyboardFocus == m_keySurface && m_keyboard->m_allowed && m_keyboard->m_enabled;
++        for (const auto key : m_keys) {
++            if (sameFocus)
++                m_keyboard->deliver(key, false);
++            else
++                m_keyboard->forget(key);
++        }
++        m_keys.clear();
++        m_keySurface.reset();
++        g_pInputManager->destroyKeyboard(std::exchange(m_keyboard, {}));
++    }
++    if ((mask & 2) && m_pointer) {
++        if (m_pointerSurface && g_pSeatManager->m_state.pointerFocus == m_pointerSurface) {
++            const auto time = Time::millis(Time::steadyNow());
++            for (const auto button : m_buttons)
++                g_pSeatManager->sendPointerButton(time, button, WL_POINTER_BUTTON_STATE_RELEASED);
++            g_pSeatManager->sendPointerFrame();
++        }
++        m_buttons.clear();
++        m_pointerSurface.reset();
++        g_pInputManager->destroyPointer(std::exchange(m_pointer, {}));
++    }
++}
++
++void CRemoteSceneInput::recheck(const FSurfaceCheck& allowed) {
++    if (!m_keys.empty() && (!allowed(m_keySurface.lock()) || g_pSeatManager->m_state.keyboardFocus != m_keySurface))
++        release(1);
++    if (!m_buttons.empty() && (!allowed(m_pointerSurface.lock()) || g_pSeatManager->m_state.pointerFocus != m_pointerSurface))
++        release(2);
++}
+diff --git a/src/protocols/RemoteSceneInput.hpp b/src/protocols/RemoteSceneInput.hpp
+new file mode 100644
+index 0000000..9656dcd
+--- /dev/null
++++ b/src/protocols/RemoteSceneInput.hpp
+@@ -0,0 +1,33 @@
++#pragma once
++
++#include "../desktop/DesktopTypes.hpp"
++#include "../helpers/math/Math.hpp"
++#include "hyprland-remote-scene-v1.hpp"
++
++#include <functional>
++#include <set>
++
++class CWLSurfaceResource;
++class CRemoteSceneKeyboard;
++class IPointer;
++
++class CRemoteSceneInput {
++  public:
++    using FSurfaceCheck = std::function<bool(const SP<CWLSurfaceResource>&)>;
++
++    static PHLWINDOW windowOwner(const SP<CWLSurfaceResource>& surface);
++    void             motion(const Vector2D& position, const FSurfaceCheck& allowed);
++    void             key(uint32_t key, bool pressed, const FSurfaceCheck& allowed);
++    void             button(uint32_t button, bool pressed, const FSurfaceCheck& allowed);
++    void             axis(uint32_t axis, double delta, const FSurfaceCheck& allowed);
++    void             release(uint32_t mask);
++    void             recheck(const FSurfaceCheck& allowed);
++
++  private:
++    SP<CRemoteSceneKeyboard> m_keyboard;
++    SP<IPointer>             m_pointer;
++    WP<CWLSurfaceResource>   m_keySurface, m_pointerSurface;
++    std::set<uint32_t>       m_keys, m_buttons;
++
++    void                     ensurePointer();
++};
+diff --git a/src/protocols/core/Compositor.cpp b/src/protocols/core/Compositor.cpp
+index f3fa66e..7efc7a0 100644
+--- a/src/protocols/core/Compositor.cpp
++++ b/src/protocols/core/Compositor.cpp
+@@ -81,7 +81,14 @@ SP<CWLRegionResource> CWLRegionResource::fromResource(wl_resource* res) {
+     return data ? data->m_self.lock() : nullptr;
+ }
+ 
+-CWLSurfaceResource::CWLSurfaceResource(SP<CWlSurface> resource_) : m_resource(resource_) {
++namespace {
++    uint64_t nextSurfaceID() {
++        static uint64_t next = 0;
++        return ++next;
++    }
++}
++
++CWLSurfaceResource::CWLSurfaceResource(SP<CWlSurface> resource_) : m_contentID(nextSurfaceID()), m_resource(resource_) {
+     if UNLIKELY (!good())
+         return;
+ 
+@@ -170,18 +177,22 @@ CWLSurfaceResource::CWLSurfaceResource(SP<CWlSurface> resource_) : m_resource(re
+             return;
+         }
+ 
+-        // a synced subsurface caches its state until the parent commits, so make sure that
+-        // commit isnt dropped as empty. mark the t1 parent.
+-        if (m_role->role() == SURFACE_ROLE_SUBSURFACE) {
+-            const auto SUB = sc<CSubsurfaceRole*>(m_role.get())->m_subsurface.lock();
+-            if (SUB && SUB->m_sync && SUB->m_parent) {
+-                if (const auto PARENT = SUB->t1Parent())
+-                    PARENT->m_pending.updated.bits.subsurface = true;
++        m_pending.serial = ++m_commitSerial;
++        const auto subRole = dynamicPointerCast<CSubsurfaceRole>(m_role);
++        const auto sub = subRole ? subRole->m_subsurface.lock() : nullptr;
++        const auto syncRoot = sub ? sub->synchronizationRoot() : nullptr;
++        if (syncRoot)
++            m_pending.lockMask |= LOCK_REASON_SUBSURFACE;
++
++        if (m_pending.updated.bits.subsurfacePlacement) {
++            for (const auto& reference : m_subsurfaces) {
++                if (const auto child = reference.lock())
++                    m_pending.subsurfacePlacement.push_back({child, child->m_position, child->m_zIndex >= 0});
+             }
+         }
+ 
+         // null buffer attached
+-        if (!m_pending.buffer && m_pending.updated.bits.buffer) {
++        if (!m_pending.buffer && m_pending.updated.bits.buffer && !syncRoot && m_subsurfaces.empty()) {
+             commitState(m_pending);
+ 
+             // remove any pending states.
+@@ -198,6 +209,7 @@ CWLSurfaceResource::CWLSurfaceResource(SP<CWlSurface> resource_) : m_resource(re
+         // save state while we wait for buffer to become ready
+         auto state = m_stateQueue.enqueue(makeUnique<SSurfaceState>(m_pending));
+         m_pending.reset();
++        bindSynchronizedChildren(state);
+ 
+         // fifo and fences first
+         m_events.stateCommit.emit(state);
+@@ -316,6 +328,8 @@ void CWLSurfaceResource::destroy() {
+         unmap();
+     }
+     m_events.destroy.emit();
++    m_stateQueue.clear();
++    wakeParentQueues();
+     releaseBuffers(false);
+     PROTO::compositor->destroyResource(this);
+ }
+@@ -661,12 +675,43 @@ void CWLSurfaceResource::drainSyncFds(WP<SSurfaceState> state, eLockReason reaso
+     m_stateQueue.unlockFence(state);
+ }
+ 
++void CWLSurfaceResource::bindSynchronizedChildren(const WP<SSurfaceState>& state) {
++    for (const auto& reference : m_subsurfaces) {
++        const auto child = reference ? reference->m_surface.lock() : nullptr;
++        if (!child)
++            continue;
++        if (const auto through = child->m_stateQueue.bindSynchronized(state))
++            state->synchronizedChildren.push_back({child, *through});
++    }
++    if (!state->synchronizedChildren.empty())
++        state->updated.bits.subsurface = true;
++}
++
++void CWLSurfaceResource::wakeParentQueues() {
++    const auto role = dynamicPointerCast<CSubsurfaceRole>(m_role);
++    const auto sub = role ? role->m_subsurface.lock() : nullptr;
++    if (sub && sub->m_parent)
++        sub->m_parent->m_stateQueue.tryProcess();
++}
++
++void CWLSurfaceResource::flushDesynchronizedTree() {
++    m_stateQueue.releaseUnclaimed();
++    for (const auto& reference : m_subsurfaces) {
++        const auto child = reference && !reference->m_sync ? reference->m_surface.lock() : nullptr;
++        if (child)
++            child->flushDesynchronizedTree();
++    }
++}
++
+ void CWLSurfaceResource::commitState(SSurfaceState& state) {
+     if (!state.updated.all && m_mapped)
+         return;
+ 
+     auto lastTexture = m_current.texture;
+     m_current.updateFrom(state);
++    const auto& changed = m_current.updated.bits;
++    if (changed.buffer || changed.damage || changed.transform || changed.scale || changed.viewport || changed.alphaModifier || changed.hyprlandSurface)
++        ++m_contentRevision;
+ 
+     if (m_current.buffer) {
+         if (m_current.buffer->isSynchronous())
+@@ -681,24 +726,10 @@ void CWLSurfaceResource::commitState(SSurfaceState& state) {
+     if (m_current.texture)
+         m_current.texture->m_transform = Math::wlTransformToHyprutils(m_current.transform);
+ 
+-    if (m_role->role() == SURFACE_ROLE_SUBSURFACE) {
+-        auto subsurface = sc<CSubsurfaceRole*>(m_role.get())->m_subsurface.lock();
+-        if (subsurface->m_sync)
+-            return;
+-
+-        m_events.commit.emit();
+-    } else {
+-        // send commit to all synced surfaces in this tree.
+-        breadthfirst(
+-            [](SP<CWLSurfaceResource> surf, const Vector2D& offset, void* data) {
+-                if (surf->m_role->role() == SURFACE_ROLE_SUBSURFACE) {
+-                    auto subsurface = sc<CSubsurfaceRole*>(surf->m_role.get())->m_subsurface.lock();
+-                    if (!subsurface->m_sync)
+-                        return;
+-                }
+-                surf->m_events.commit.emit();
+-            },
+-            nullptr);
++    m_events.commit.emit();
++    for (const auto& child : state.synchronizedChildren) {
++        if (child.surface)
++            child.surface->m_stateQueue.releaseSynchronized(child.through);
+     }
+ 
+     // release the buffer if it's synchronous (SHM) as updateSynchronousTexture() has copied the buffer data to a GPU tex
+diff --git a/src/protocols/core/Compositor.hpp b/src/protocols/core/Compositor.hpp
+index 2f71d25..485c727 100644
+--- a/src/protocols/core/Compositor.hpp
++++ b/src/protocols/core/Compositor.hpp
+@@ -107,6 +107,9 @@ class CWLSurfaceResource {
+     SSurfaceState                          m_pending;
+     CSurfaceStateQueue                     m_stateQueue;
+ 
++    const uint64_t                         m_contentID;
++    uint32_t                               m_contentRevision = 0;
++
+     WP<CWLSurfaceResource>                 m_self;
+     WP<Desktop::View::CWLSurface>          m_hlSurface;
+     std::vector<PHLMONITORREF>             m_enteredOutputs;
+@@ -126,6 +129,8 @@ class CWLSurfaceResource {
+     void                                   scheduleState(WP<SSurfaceState> state);
+     void                                   drainSyncFds(WP<SSurfaceState> state, eLockReason reason);
+     void                                   commitState(SSurfaceState& state);
++    void                                   wakeParentQueues();
++    void                                   flushDesynchronizedTree();
+     NColorManagement::PImageDescription    getPreferredImageDescription();
+     void                                   sortSubsurfaces();
+     bool                                   hasVisibleSubsurface();
+@@ -141,6 +146,8 @@ class CWLSurfaceResource {
+     std::optional<wl_output_transform> m_lastTransform = std::nullopt;
+     std::optional<int>                 m_lastScale     = std::nullopt;
+ 
++    uint64_t                           m_commitSerial = 0;
++    void                               bindSynchronizedChildren(const WP<SSurfaceState>& state);
+     void                               destroy();
+     void                               releaseBuffers(bool onlyCurrent = true);
+     void                               dropPendingBuffer();
+diff --git a/src/protocols/core/Subcompositor.cpp b/src/protocols/core/Subcompositor.cpp
+index 1eaa528..f8a188c 100644
+--- a/src/protocols/core/Subcompositor.cpp
++++ b/src/protocols/core/Subcompositor.cpp
+@@ -15,7 +15,11 @@ CWLSubsurfaceResource::CWLSubsurfaceResource(SP<CWlSubsurface> resource_, SP<CWL
+         markPlacementPending();
+     });
+ 
+-    m_resource->setSetDesync([this](CWlSubsurface* r) { m_sync = false; });
++    m_resource->setSetDesync([this](CWlSubsurface* r) {
++        m_sync = false;
++        if (m_surface && !synchronizationRoot())
++            m_surface->flushDesynchronizedTree();
++    });
+     m_resource->setSetSync([this](CWlSubsurface* r) { m_sync = true; });
+ 
+     m_resource->setPlaceAbove([this](CWlSubsurface* r, wl_resource* surf) {
+@@ -103,7 +107,12 @@ CWLSubsurfaceResource::~CWLSubsurfaceResource() {
+ }
+ 
+ void CWLSubsurfaceResource::destroy() {
++    const auto parent = m_parent.lock();
+     unlinkFromParent();
++    if (m_surface)
++        m_surface->m_stateQueue.clear();
++    if (parent)
++        parent->m_stateQueue.tryProcess();
+ 
+     if (m_surface && m_surface->m_mapped) {
+         m_surface->m_events.unmap.emit();
+@@ -152,6 +161,23 @@ bool CWLSubsurfaceResource::good() {
+     return m_resource->resource();
+ }
+ 
++SP<CWLSurfaceResource> CWLSubsurfaceResource::synchronizationRoot() const {
++    SP<CWLSurfaceResource> root;
++    std::vector<SP<CWLSurfaceResource>> visited;
++    const auto* sub = this;
++    while (sub) {
++        const auto parent = sub->m_parent.lock();
++        if (!parent || std::ranges::find(visited, parent) != visited.end())
++            break;
++        visited.push_back(parent);
++        if (sub->m_sync)
++            root = parent;
++        const auto role = dynamicPointerCast<CSubsurfaceRole>(parent->m_role);
++        sub = role && role->m_subsurface ? role->m_subsurface.get() : nullptr;
++    }
++    return root;
++}
++
+ SP<CWLSurfaceResource> CWLSubsurfaceResource::t1Parent() {
+     SP<CWLSurfaceResource>              surf = m_parent.lock();
+     std::vector<SP<CWLSurfaceResource>> surfacesVisited;
+@@ -225,6 +251,7 @@ CWLSubcompositorResource::CWLSubcompositorResource(SP<CWlSubcompositor> resource
+         RESOURCE->m_self = RESOURCE;
+         SURF->m_role     = makeShared<CSubsurfaceRole>(RESOURCE);
+         PARENT->m_subsurfaces.emplace_back(RESOURCE);
++        PARENT->m_pending.updated.bits.subsurfacePlacement = true;
+ 
+         LOG(Log::DEBUG, "New wl_subsurface with id {} at {:x}", id, (uintptr_t)RESOURCE.get());
+ 
+diff --git a/src/protocols/core/Subcompositor.hpp b/src/protocols/core/Subcompositor.hpp
+index 2091e30..158401b 100644
+--- a/src/protocols/core/Subcompositor.hpp
++++ b/src/protocols/core/Subcompositor.hpp
+@@ -36,8 +36,9 @@ class CWLSubsurfaceResource {
+     Vector2D                  posRelativeToParent();
+     bool                      good();
+     SP<CWLSurfaceResource>    t1Parent();
++    SP<CWLSurfaceResource>    synchronizationRoot() const;
+ 
+-    bool                      m_sync = false;
++    bool                      m_sync = true;
+     Vector2D                  m_position;
+ 
+     WP<CWLSurfaceResource>    m_surface;
+diff --git a/src/protocols/types/SurfaceState.cpp b/src/protocols/types/SurfaceState.cpp
+index 4605a64..42c416a 100644
+--- a/src/protocols/types/SurfaceState.cpp
++++ b/src/protocols/types/SurfaceState.cpp
+@@ -83,6 +83,9 @@ void SSurfaceState::reset() {
+     bufferDamage.clear();
+ 
+     callbacks.clear();
++    subsurfacePlacement.clear();
++    synchronizedChildren.clear();
++    synchronizedBy.reset();
+     presentationFeedbacks.clear();
+     lockMask = LOCK_REASON_NONE;
+ 
+@@ -121,6 +124,9 @@ void SSurfaceState::cancelFenceWaiter() {
+ 
+ void SSurfaceState::mergeFrom(SSurfaceState& ref) {
+     updated.all |= ref.updated.all;
++    serial               = ref.serial;
++    if (ref.updated.bits.subsurfacePlacement)
++        subsurfacePlacement = std::move(ref.subsurfacePlacement);
+ 
+     if (ref.updated.bits.buffer) {
+         if (!presentationFeedbacks.empty())
+@@ -177,6 +183,8 @@ void SSurfaceState::mergeFrom(SSurfaceState& ref) {
+ 
+ void SSurfaceState::updateFrom(SSurfaceState& ref) {
+     updated = ref.updated;
++    if (ref.updated.bits.subsurfacePlacement)
++        subsurfacePlacement = std::move(ref.subsurfacePlacement);
+ 
+     if (ref.updated.bits.buffer) {
+         if (!presentationFeedbacks.empty())
+diff --git a/src/protocols/types/SurfaceState.hpp b/src/protocols/types/SurfaceState.hpp
+index b95ab27..a2a43e5 100644
+--- a/src/protocols/types/SurfaceState.hpp
++++ b/src/protocols/types/SurfaceState.hpp
+@@ -11,6 +11,8 @@ namespace Render {
+ }
+ class CDRMSyncPointState;
+ class CWLCallbackResource;
++class CWLSubsurfaceResource;
++class CWLSurfaceResource;
+ class CPresentationFeedback;
+ struct SReadableWaiter;
+ 
+@@ -18,7 +20,8 @@ enum eLockReason : uint8_t {
+     LOCK_REASON_NONE  = 0,
+     LOCK_REASON_FENCE = 1 << 0,
+     LOCK_REASON_FIFO  = 1 << 1,
+-    LOCK_REASON_TIMER = 1 << 2
++    LOCK_REASON_TIMER = 1 << 2,
++    LOCK_REASON_SUBSURFACE = 1 << 3
+ };
+ 
+ inline eLockReason operator|(eLockReason a, eLockReason b) {
+@@ -71,7 +74,15 @@ struct SSurfaceState {
+         } bits;
+     } updated;
+ 
+-    bool rejected = false;
++    struct SSynchronizedCommit {
++        WP<CWLSurfaceResource> surface;
++        uint64_t              through;
++    };
++
++    bool                             rejected = false;
++    uint64_t                         serial   = 0;
++    std::vector<SSynchronizedCommit> synchronizedChildren;
++    WP<SSurfaceState>                synchronizedBy;
+ 
+     // initial values, copied from protocol text
+     CHLBufferReference  buffer = {};                                  // The initial surface contents are void
+@@ -92,6 +103,13 @@ struct SSurfaceState {
+     // for wl_surface::frame callbacks.
+     std::vector<SP<CWLCallbackResource>> callbacks;
+ 
++    struct SSubsurfacePlacement {
++        WP<CWLSubsurfaceResource> subsurface;
++        Vector2D                 offset;
++        bool                     above;
++    };
++    std::vector<SSubsurfacePlacement> subsurfacePlacement;
++
+     // for wp_presentation feedbacks, tied to this commit.
+     std::vector<WP<CPresentationFeedback>> presentationFeedbacks;
+ 
+diff --git a/src/protocols/types/SurfaceStateQueue.cpp b/src/protocols/types/SurfaceStateQueue.cpp
+index efb3e98..34fa8d8 100644
+--- a/src/protocols/types/SurfaceStateQueue.cpp
++++ b/src/protocols/types/SurfaceStateQueue.cpp
+@@ -2,6 +2,7 @@
+ #include "../core/Compositor.hpp"
+ #include "../PresentationTime.hpp"
+ #include "SurfaceState.hpp"
++#include <hyprutils/utils/ScopeGuard.hpp>
+ 
+ CSurfaceStateQueue::CSurfaceStateQueue(WP<CWLSurfaceResource> surf) : m_surface(std::move(surf)) {}
+ 
+@@ -90,15 +91,71 @@ auto CSurfaceStateQueue::find(const WP<SSurfaceState>& state) -> std::deque<UP<S
+     return m_queue.end();
+ }
+ 
++std::optional<uint64_t> CSurfaceStateQueue::bindSynchronized(const WP<SSurfaceState>& parent) {
++    if (m_queue.empty())
++        return std::nullopt;
++    const auto& tail = m_queue.back();
++    if ((tail->lockMask & LOCK_REASON_SUBSURFACE) == LOCK_REASON_NONE || tail->synchronizedBy)
++        return std::nullopt;
++    tail->synchronizedBy = parent;
++    return tail->serial;
++}
++
++bool CSurfaceStateQueue::synchronizedReady(uint64_t through) const {
++    for (const auto& state : m_queue) {
++        if (state->serial > through)
++            break;
++        if (!isReady(*state, true))
++            return false;
++    }
++    return true;
++}
++
++void CSurfaceStateQueue::releaseUnclaimed() {
++    // All earlier commits are dependencies of the last claimed commit.
++    for (auto state = m_queue.rbegin(); state != m_queue.rend() && !(*state)->synchronizedBy; ++state)
++        (*state)->lockMask &= ~LOCK_REASON_SUBSURFACE;
++    tryProcess();
++}
++
++void CSurfaceStateQueue::releaseSynchronized(uint64_t through) {
++    for (const auto& state : m_queue) {
++        if (state->serial > through)
++            break;
++        state->lockMask &= ~LOCK_REASON_SUBSURFACE;
++    }
++    tryProcess();
++}
++
++bool CSurfaceStateQueue::isReady(const SSurfaceState& state, bool ignoreSynchronization) {
++    const auto locks = ignoreSynchronization ? state.lockMask & ~LOCK_REASON_SUBSURFACE : state.lockMask;
++    if (locks != LOCK_REASON_NONE)
++        return false;
++    for (const auto& commit : state.synchronizedChildren) {
++        if (commit.surface && !commit.surface->m_stateQueue.synchronizedReady(commit.through))
++            return false;
++    }
++    return true;
++}
++
+ void CSurfaceStateQueue::tryProcess() {
++    if (m_processing || !m_surface)
++        return;
++
++    m_processing = true;
++    const Hyprutils::Utils::CScopeGuard complete([this] {
++        m_processing = false;
++        if (m_surface)
++            m_surface->wakeParentQueues();
++    });
+     while (!m_queue.empty()) {
+         auto& front = m_queue.front();
+ 
+-        if (front->isLocked())
++        if (!isReady(*front))
+             break;
+ 
+         auto next = std::next(m_queue.begin());
+-        if (next != m_queue.end() && !(*next)->isLocked()) {
++        if (next != m_queue.end() && front->synchronizedChildren.empty() && (*next)->synchronizedChildren.empty() && isReady(**next)) {
+             front->mergeFrom(**next);
+             (*next)->cancelFenceWaiter();
+             m_queue.erase(next);
+diff --git a/src/protocols/types/SurfaceStateQueue.hpp b/src/protocols/types/SurfaceStateQueue.hpp
+index 9f78b1e..404adbc 100644
+--- a/src/protocols/types/SurfaceStateQueue.hpp
++++ b/src/protocols/types/SurfaceStateQueue.hpp
+@@ -18,11 +18,17 @@ class CSurfaceStateQueue {
+     void              unlock(const WP<SSurfaceState>& state, eLockReason reason);
+     void              unlockFence(const WP<SSurfaceState>& state);
+     void              unlockFirst(eLockReason reason);
++    std::optional<uint64_t> bindSynchronized(const WP<SSurfaceState>& parent);
++    bool                   synchronizedReady(uint64_t through) const;
++    void                   releaseUnclaimed();
++    void              releaseSynchronized(uint64_t through);
+     void              tryProcess();
+ 
+   private:
+     std::deque<UP<SSurfaceState>>                    m_queue;
+     WP<CWLSurfaceResource>                           m_surface;
++    bool                                            m_processing = false;
+ 
++    static bool isReady(const SSurfaceState& state, bool ignoreSynchronization = false);
+     typename std::deque<UP<SSurfaceState>>::iterator find(const WP<SSurfaceState>& state);
+ };
+diff --git a/src/render/ElementRenderer.cpp b/src/render/ElementRenderer.cpp
+index e6ffe0f..52c21af 100644
+--- a/src/render/ElementRenderer.cpp
++++ b/src/render/ElementRenderer.cpp
+@@ -268,12 +268,13 @@ void IElementRenderer::drawSurface(CRenderContext& ctx, WP<CSurfacePassElement>
+     windowBox.scale(m_data.pMonitor->m_scale);
+     windowBox.round();
+ 
+-    if (windowBox.width <= 1 || windowBox.height <= 1) {
++    const auto minExtent = m_data.isolated ? 1 : 2;
++    if (windowBox.width < minExtent || windowBox.height < minExtent) {
+         element->discard(ctx);
+         return;
+     }
+ 
+-    const bool MISALIGNEDFSV1 = std::floor(m_data.pMonitor->m_scale) != m_data.pMonitor->m_scale /* Fractional */ && m_data.surface->m_current.scale == 1 /* fs protocol */ &&
++    const bool MISALIGNEDFSV1 = !m_data.isolated && std::floor(m_data.pMonitor->m_scale) != m_data.pMonitor->m_scale /* Fractional */ && m_data.surface->m_current.scale == 1 /* fs protocol */ &&
+         windowBox.size() != m_data.surface->m_current.bufferSize /* misaligned */ && DELTALESSTHAN(windowBox.width, m_data.surface->m_current.bufferSize.x, 3) &&
+         DELTALESSTHAN(windowBox.height, m_data.surface->m_current.bufferSize.y, 3) /* off by one-or-two */ &&
+         (!m_data.pWindow || (!m_data.pWindow->sizeAnimation()->isBeingAnimated() && !INTERACTIVERESIZEINPROGRESS)) /* not window or not animated/resizing */ &&
+diff --git a/src/render/pass/SurfacePassElement.cpp b/src/render/pass/SurfacePassElement.cpp
+index a67f1e5..6996643 100644
+--- a/src/render/pass/SurfacePassElement.cpp
++++ b/src/render/pass/SurfacePassElement.cpp
+@@ -18,6 +18,9 @@ CSurfacePassElement::CSurfacePassElement(const CSurfacePassElement::SRenderData&
+ }
+ 
+ CBox CSurfacePassElement::getTexBox() {
++    if (m_data.isolated)
++        return {0, 0, m_data.w, m_data.h};
++
+     if (m_texBoxCached)
+         return m_cachedTexBox;
+ 
+diff --git a/src/render/pass/SurfacePassElement.hpp b/src/render/pass/SurfacePassElement.hpp
+index 86f402e..b37e3c3 100644
+--- a/src/render/pass/SurfacePassElement.hpp
++++ b/src/render/pass/SurfacePassElement.hpp
+@@ -52,6 +52,7 @@ class CSurfacePassElement : public IPassElement {
+         float                             discardOpacity = 0.f;
+ 
+         bool                              useNearestNeighbor = false;
++        bool                              isolated = false;
+         Render::SWindowRenderPresentation workspacePresentation;
+     };
+ 
